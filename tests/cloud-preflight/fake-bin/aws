@@ -5,6 +5,11 @@
 # teardown script has to keep asking until the listing comes back empty,
 # and a shim that always returns the same page would let an infinite loop
 # pass as a success.
+#
+# A page is consumed only by a delete-objects that deleted it, as in a
+# real bucket: a listing after a refused delete returns the same objects.
+# An earlier version of this shim advanced on every listing, so a delete
+# that did nothing looked like progress and the loop it would hang ended.
 set -uo pipefail
 
 printf 'aws %s\n' "$*" >> "${FAKE_LOG}"
@@ -66,18 +71,41 @@ if [[ "$ARGS" == *"describe-addresses"* ]]; then
 fi
 
 # --- s3api ----------------------------------------------------------------
+# FAKE_AWS_LIST_ERROR picks the refusal, worded as the CLI prints it and
+# with its exit status (254 for a service error):
+#   AccessDenied  what an identity without s3:ListBucketVersions gets
+#   NoSuchBucket  what a re-run after a partial destroy gets
 if [[ "$ARGS" == *"list-object-versions"* ]]; then
     [[ "${FAKE_AWS_LIST_RC:-0}" == "0" ]] || exit "${FAKE_AWS_LIST_RC}"
+    case "${FAKE_AWS_LIST_ERROR:-}" in
+        AccessDenied)
+            echo "An error occurred (AccessDenied) when calling the ListObjectVersions operation: User: arn:aws:iam::${FAKE_AWS_ACCOUNT:-123456789012}:user/terraform-apply is not authorized to perform: s3:ListBucketVersions on resource: \"arn:aws:s3:::vault-snapshots-abc123\" because no identity-based policy allows the s3:ListBucketVersions action" >&2
+            exit 254 ;;
+        NoSuchBucket)
+            echo "An error occurred (NoSuchBucket) when calling the ListObjectVersions operation: The specified bucket does not exist" >&2
+            exit 254 ;;
+    esac
 
     # Which list is being asked for is visible in the --query.
     WHAT="Versions"
     [[ "$ARGS" == *"DeleteMarkers"* ]] && WHAT="DeleteMarkers"
 
-    COUNTER="${FAKE_STATE_DIR}/list_${WHAT}"
+    # Count listings separately from pages, so a loop that never makes
+    # progress ends in a failure the harness can see instead of a hang.
+    CALLS="${FAKE_STATE_DIR}/calls_${WHAT}"
+    C=0
+    [[ -f "$CALLS" ]] && C="$(cat "$CALLS")"
+    C=$((C + 1))
+    printf '%s' "$C" > "$CALLS"
+    if [[ "$C" -gt 20 ]]; then
+        echo "fake aws: list-object-versions asked 20 times for ${WHAT}; the caller is looping" >&2
+        exit 97
+    fi
+
+    CONSUMED="${FAKE_STATE_DIR}/consumed_${WHAT}"
     N=0
-    [[ -f "$COUNTER" ]] && N="$(cat "$COUNTER")"
+    [[ -f "$CONSUMED" ]] && N="$(cat "$CONSUMED")"
     N=$((N + 1))
-    printf '%s' "$N" > "$COUNTER"
 
     VAR="FAKE_AWS_${WHAT}_PAGES"
     PAGES="${!VAR:-0}"
@@ -98,8 +126,36 @@ JSON
     exit 0
 fi
 
+# FAKE_AWS_DELETE_RC fails the call outright. FAKE_AWS_DELETE_DENIED=1 is
+# what an identity without s3:DeleteObjectVersion gets instead: DeleteObjects
+# authorizes each key on its own and answers 200, listing every refusal
+# under Errors. The shim exits 0 for it, the case where the exit status
+# says nothing; the script under test must read the body either way.
 if [[ "$ARGS" == *"delete-objects"* ]]; then
-    exit "${FAKE_AWS_DELETE_RC:-0}"
+    [[ "${FAKE_AWS_DELETE_RC:-0}" == "0" ]] || exit "${FAKE_AWS_DELETE_RC}"
+
+    FILE=""
+    for a in "$@"; do
+        [[ "$a" == file://* ]] && FILE="${a#file://}"
+    done
+    WHAT="Versions"
+    grep -q 'vault-DeleteMarkers-' "$FILE" 2>/dev/null && WHAT="DeleteMarkers"
+
+    if [[ "${FAKE_AWS_DELETE_DENIED:-0}" == "1" ]]; then
+        printf '{\n    "Errors": [\n'
+        grep -o '"Key": "[^"]*", "VersionId": "[^"]*"' "$FILE" \
+            | sed 's/$/, "Code": "AccessDenied", "Message": "Access Denied"}/; s/^/        {/' \
+            | paste -sd, -
+        printf '    ]\n}\n'
+        exit 0
+    fi
+
+    CONSUMED="${FAKE_STATE_DIR}/consumed_${WHAT}"
+    N=0
+    [[ -f "$CONSUMED" ]] && N="$(cat "$CONSUMED")"
+    printf '%s' "$((N + 1))" > "$CONSUMED"
+    printf '{\n    "Deleted": []\n}\n'
+    exit 0
 fi
 
 exit "${FAKE_AWS_GENERIC_RC:-0}"
