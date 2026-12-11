@@ -22,6 +22,10 @@
 # Once Vault has written a single snapshot, destroy fails with
 # BucketNotEmpty. Versioning means deleting the objects is not enough
 # either; the delete markers and noncurrent versions have to go too.
+# If the bucket cannot be listed or emptied, this stops before destroy
+# rather than starting one it knows will stop halfway. Emptying needs
+# s3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion,
+# which examples/policies/aws-terraform-apply.json does not carry.
 #
 # Azure: nothing blocks destroy, but the Key Vault does not actually go
 # away. purge_protection_enabled is on and cannot be turned off, so the
@@ -167,12 +171,39 @@ if [[ "$CLOUD" == "aws" ]]; then
             # deployment will not reach that, but a long-lived one will,
             # so the loop pages until the listing comes back empty rather
             # than assuming one pass is enough.
+            #
+            # A refused listing stops the teardown before destroy, and so
+            # does a refused delete. Both used to break out of the loop --
+            # the listing silently -- and go on to destroy, which removes
+            # most of the profile and then stops on BucketNotEmpty: a
+            # half-torn-down deployment behind a run that had looked like
+            # it emptied the bucket. An identity holding only
+            # examples/policies/aws-terraform-apply.json is refused both,
+            # because nothing an apply or a destroy does lists or deletes
+            # object versions. Stopping here destroys nothing; the
+            # operator fixes the permission and runs this again.
+            #
+            # delete-objects can also fail without failing: S3 answers 200
+            # and lists each key it refused under Errors. The output is
+            # read for that rather than trusting the exit status, because
+            # otherwise the same page comes back on the next listing and
+            # the loop never ends.
             for what in Versions DeleteMarkers; do
                 while :; do
-                    aws s3api list-object-versions --bucket "$BUCKET" --max-items 1000 \
+                    if ! aws s3api list-object-versions --bucket "$BUCKET" --max-items 1000 \
                         --output json \
                         --query "{Objects: ${what}[].{Key:Key,VersionId:VersionId}}" \
-                        > "${WORK}/batch.json" 2>/dev/null || break
+                        > "${WORK}/batch.json" 2> "${WORK}/list.err"; then
+                        # A bucket already gone is the one refusal that
+                        # means empty: a re-run after a destroy that got
+                        # as far as removing it.
+                        if grep -q 'NoSuchBucket' "${WORK}/list.err"; then
+                            log "  bucket no longer exists; nothing to empty."
+                            break 2
+                        fi
+                        sed 's/^/  aws: /' "${WORK}/list.err" >&2
+                        die "Could not list ${what} in ${BUCKET}, so it cannot be emptied. terraform destroy has not run; it would remove most of the profile and then stop on BucketNotEmpty. Emptying a versioned bucket needs s3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion on it, which the apply policy does not grant (docs/least-privilege.md)."
+                    fi
 
                     # An empty listing renders as {"Objects": null}.
                     if grep -q '"Objects": null' "${WORK}/batch.json" 2>/dev/null; then
@@ -184,9 +215,13 @@ if [[ "$CLOUD" == "aws" ]]; then
 
                     N="$(grep -c '"Key"' "${WORK}/batch.json" || true)"
                     log "  deleting ${N} ${what}..."
-                    aws s3api delete-objects --bucket "$BUCKET" \
-                        --delete "file://${WORK}/batch.json" >/dev/null 2>&1 \
-                        || { log "  WARNING: delete-objects failed; destroy will likely fail"; break; }
+                    if ! aws s3api delete-objects --bucket "$BUCKET" \
+                        --delete "file://${WORK}/batch.json" --output json \
+                        > "${WORK}/deleted.json" 2>&1 \
+                        || grep -q '"Errors"' "${WORK}/deleted.json"; then
+                        sed 's/^/  aws: /' "${WORK}/deleted.json" >&2
+                        die "delete-objects refused ${what} in ${BUCKET}. terraform destroy has not run; it would stop on BucketNotEmpty partway. Deleting a version needs s3:DeleteObjectVersion, and a delete marker is a version."
+                    fi
                 done
             done
         fi
