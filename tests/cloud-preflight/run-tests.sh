@@ -12,7 +12,8 @@
 # They check the decisions the two scripts make — whether a missing key
 # pair is a failure or a warning, whether the exit code reflects it,
 # whether teardown empties the bucket before calling destroy, whether the
-# paging loop terminates. Those are properties of the scripts, and shims
+# paging loop terminates, whether a refused listing or delete stops the
+# teardown before destroy. Those are properties of the scripts, and shims
 # can settle them.
 #
 # They cannot check that AWS agrees. `terraform plan` succeeding here
@@ -83,6 +84,8 @@ reset_scenario() {
     export FAKE_AWS_EIP_USED=0
     export FAKE_AWS_LIST_RC=0
     export FAKE_AWS_DELETE_RC=0
+    export FAKE_AWS_DELETE_DENIED=0
+    export FAKE_AWS_LIST_ERROR=""
     export FAKE_AWS_Versions_PAGES=0
     export FAKE_AWS_DeleteMarkers_PAGES=0
 
@@ -1385,10 +1388,72 @@ reset_scenario
 export FAKE_AWS_Versions_PAGES=1
 export FAKE_AWS_DELETE_RC=1
 run_teardown "" --cloud aws --yes
-if grep -q "destroy will likely fail" <<< "$OUT"; then
-    ok "a failing delete says destroy will likely fail rather than looping"
+if [[ "$RC" != "0" ]] && ! logged "destroy"; then
+    ok "a failing delete stops the teardown before destroy"
 else
-    bad "a failing delete says destroy will likely fail rather than looping"
+    bad "a failing delete stops the teardown before destroy" \
+        "exit ${RC} — destroy would remove most of the profile, then stop on BucketNotEmpty"
+fi
+
+printf '\n=== Teardown: an identity that cannot empty the bucket ===\n'
+
+# The apply policy carries none of s3:ListBucketVersions, s3:DeleteObject
+# or s3:DeleteObjectVersion, so an identity holding only it meets these
+# two refusals. Each must stop the run before destroy and say which
+# permission is missing; neither may be read as an empty bucket.
+
+reset_scenario
+export FAKE_AWS_Versions_PAGES=1
+export FAKE_AWS_LIST_ERROR=AccessDenied
+run_teardown "" --cloud aws --yes
+if [[ "$RC" != "0" ]] && ! logged "destroy"; then
+    ok "a refused listing stops the teardown before destroy"
+else
+    bad "a refused listing stops the teardown before destroy" \
+        "exit ${RC} — a refused listing was read as an empty bucket"
+fi
+if grep -q 's3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion' <<< "$OUT"; then
+    ok "and names the three actions emptying the bucket needs"
+else
+    bad "and names the three actions emptying the bucket needs" "${OUT}"
+fi
+if grep -q 'aws: An error occurred (AccessDenied) when calling the ListObjectVersions' <<< "$OUT"; then
+    ok "and passes on the refusal AWS gave"
+else
+    bad "and passes on the refusal AWS gave"
+fi
+
+reset_scenario
+export FAKE_AWS_LIST_ERROR=NoSuchBucket
+run_teardown "" --cloud aws --yes
+if [[ "$RC" == "0" ]] && logged "destroy -auto-approve"; then
+    ok "a bucket that is already gone is empty, and destroy runs"
+else
+    bad "a bucket that is already gone is empty, and destroy runs" \
+        "exit ${RC} — a re-run after a partial destroy must be able to finish"
+fi
+
+reset_scenario
+export FAKE_AWS_Versions_PAGES=1
+export FAKE_AWS_DELETE_DENIED=1
+run_teardown "" --cloud aws --yes
+if [[ "$RC" != "0" ]] && ! logged "destroy"; then
+    ok "a delete refused key by key, with exit 0, stops before destroy"
+else
+    bad "a delete refused key by key, with exit 0, stops before destroy" \
+        "exit ${RC}"
+fi
+DELETES="$(grep -c 'delete-objects' "$FAKE_LOG" || true)"
+if [[ "$DELETES" == "1" ]]; then
+    ok "and stops at the first refused batch rather than asking again"
+else
+    bad "and stops at the first refused batch rather than asking again" \
+        "${DELETES} delete calls — the same page comes back after a refused delete"
+fi
+if grep -q 's3:DeleteObjectVersion' <<< "$OUT"; then
+    ok "and names s3:DeleteObjectVersion"
+else
+    bad "and names s3:DeleteObjectVersion" "${OUT}"
 fi
 
 printf '\n=== Teardown: failures and what survives ===\n'

@@ -74,7 +74,7 @@ not the output the script wants.
 |---|---|
 | `az` | `--assignee` **fails** with the graph error, as the real CLI does for a guest identity. Only `--assignee-object-id` answers. The quota rows carry decoys a careless match would take instead: `lowPriorityCores` contains `cores`, `PublicIPAddresses` is the all-SKU total with a roomy limit beside a tight Standard one, and two families sit at a limit of 0. The family row comes back in a different case from the SKU's own `family`, which is how Azure returns it. |
 | `az` (tokens) | A dead token fails **every** call that reaches Azure while `account show` and `extension show` keep answering from local state. Modelling only the one call would let a test pass against a failure mode nobody has: it is the combination that produced the wrong answer. |
-| `aws` | Elastic IP usage, key-pair lookup, and the versioned-bucket paging teardown walks. |
+| `aws` | Elastic IP usage, key-pair lookup, and the versioned-bucket paging teardown walks. A page is consumed only by a delete that deleted it, so a listing after a refused delete returns the same objects, as a real bucket does. A refused listing exits 254 with the CLI's `AccessDenied` or `NoSuchBucket` text. A delete refused key by key answers with `Errors` and exits 0, the case where the exit status says nothing. |
 | `terraform` | `plan`, `destroy`, `state list` and `output` return codes, so the pre-flight's own decisions are what is under test rather than Terraform's. |
 
 Three `az rest` queries are told apart by what they ask for, since
@@ -128,6 +128,10 @@ nothing.
 | Collapse the SKU read's exit status | a refused SKU read is unchecked, not a size the subscription lacks |
 | Treat a refused zone read as no zones again | a refused zone read is unchecked, not a size with no zones |
 | Stop printing which subscription the money comes from | a working token reports the subscription it is about to spend in |
+| `scripts/teardown-cloud.sh` as it was on 2026-12-10 (refused listing read as empty, failed delete warned and carried on) | seven teardown assertions, from *a failing delete stops the teardown before destroy* to *and names s3:DeleteObjectVersion* |
+| Downgrade the refused listing's `die` to a `log` | a refused listing stops the teardown before destroy |
+| Trust `delete-objects`' exit status and stop reading its body | and stops at the first refused batch rather than asking again |
+| Match `NoSuchKey` instead of `NoSuchBucket` | a bucket that is already gone is empty, and destroy runs |
 
 One assertion is weaker than it looks and is recorded here rather than
 overclaimed: *and says which kind of restriction it is* pins that both
@@ -135,3 +139,9 @@ overclaimed: *and says which kind of restriction it is* pins that both
 asking for `family, restrictions` rather than parsing it, so narrowing the
 query to `reasonCode` alone would not change what the shim returns. The
 mutation that does catch it truncates the formatting instead.
+
+A second is recorded the same way. Under *Trust `delete-objects`' exit
+status*, a real bucket would loop forever; the shim stops answering after
+twenty listings, so the run ends at the listing's refusal instead, exits
+non-zero before destroy, and only the count of delete calls fails. That
+assertion is the one standing between the mutation and a green run.

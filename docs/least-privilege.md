@@ -180,6 +180,22 @@ do not. See
 [terraform-state.md](terraform-state.md#who-may-reach-the-state). An
 identity that runs `init` as well as `apply` attaches both.
 
+**It does not cover the teardown.** `scripts/teardown-cloud.sh` empties
+the versioned snapshot bucket before it destroys, with
+`list-object-versions` and `delete-objects`, and that needs
+`s3:ListBucketVersions`, `s3:DeleteObject` and `s3:DeleteObjectVersion`.
+None is in the file, because the recording behind it never wrote a
+snapshot, so nothing read off it empties a bucket. As an identity holding
+only this file the teardown stops at the listing, before `terraform
+destroy` runs, and names the three actions. Until 2026-12-11 it read the
+refusal as an empty bucket and went on to a destroy that would remove
+most of the profile and then stop on `BucketNotEmpty`;
+`tests/cloud-preflight` now fails if it does that again. Whether the three
+belong in this file or in a statement attached only to whoever tears down
+is undecided: they let an identity delete every snapshot in the bucket,
+which building the cluster does not need. Nothing has evaluated them
+against the emulator or against AWS.
+
 **No real AWS account has seen it.** Every result above comes from an
 emulator. moto's evaluator is an approximation of IAM's: no service control
 policies, no permission boundaries, no resource policies, and no condition

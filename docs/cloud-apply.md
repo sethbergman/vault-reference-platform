@@ -645,21 +645,27 @@ the 2026-09-24 account did not.
 ./scripts/teardown-cloud.sh --cloud aws
 ```
 
-**Expect it to fail, and record how.** The apply policy carries none of
+**Expect it to stop before destroying anything, unless the role has
+been given the three S3 actions below.** The apply policy carries none of
 `s3:ListBucketVersions`, `s3:DeleteObject` or `s3:DeleteObjectVersion`,
 because nothing in an emulated apply and destroy writes a snapshot, so
 nothing read off one empties a bucket. As the role, the script's
-`list-object-versions` is refused, and the script treats a refused
-listing as an empty one: it breaks out of the loop without logging. The
-destroy that follows stops on `BucketNotEmpty`, after removing whatever
-it reached first.
+`list-object-versions` is refused. Until 2026-12-11 the script read that
+as an empty bucket and went on to a destroy that would stop on
+`BucketNotEmpty` partway; it now exits non-zero at the listing, before
+`terraform destroy` runs, prints the refusal AWS gave, and names the three
+actions. `tests/cloud-preflight` pins that against a shim; AWS has not
+been seen doing it.
 
-That prediction is read off the script and the policy, not observed.
-Record the refusal and what the destroy left, then empty the bucket as an
-administrator and run the teardown again as the role. The fix is a
-no-account item for the fortnight after: the script says when its
-listing is refused, and the three actions go where a teardown identity
-gets them.
+**Failure looks like:** the script reaching `=== terraform destroy ===`
+with the bucket not emptied, or looping on `delete-objects`. Either is a
+defect in the script, not a missing permission.
+
+Record the refusal and which action it named. Then either attach the
+three actions to the role and run the teardown again, which is the first
+evaluation of them by anything, or empty the bucket as an administrator
+and run it again as the role. Where the three actions live afterwards is
+Seth's decision (see [least-privilege.md](least-privilege.md#what-this-does-not-claim)).
 
 ### Recording it
 
@@ -1613,7 +1619,8 @@ Versioning means `aws s3 rm --recursive` is not enough either — it writes
 delete markers, which are themselves objects, so the bucket is still not
 empty. Both the object versions and the delete markers have to go. The
 teardown script does that, paging through both lists, before it runs
-destroy.
+destroy. If it cannot list or delete them it stops there and runs no
+destroy at all, because the one it would start is known to stop halfway.
 
 ### AWS: the KMS keys are scheduled, not deleted
 
