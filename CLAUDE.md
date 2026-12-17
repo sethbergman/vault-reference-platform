@@ -437,14 +437,24 @@ rather than an enumerated list, so new harnesses are linted
 automatically.
 
 Versions are pinned on purpose (Terraform 1.15.9, Vault CLI 1.17.2,
-Prometheus/promtool 2.54.1, Alertmanager 0.27.0, moto 5.2.5, and the
-compose image tags): a floating version makes failures hard to attribute
-and lets an upstream outage redden `main`. moto was floating until
-2026-11-27, when 5.2.6 began refusing `HeadObject` to an identity
-holding `s3:GetObject`, which AWS allows, and reddened
+Prometheus/promtool 2.54.1, Alertmanager 0.27.0, moto 5.2.5, the compose
+image tags, and every workflow action, pinned to a full commit SHA with
+its tag in a trailing comment): a floating version makes failures hard
+to attribute and lets an upstream outage redden `main`. moto was
+floating until 2026-11-27, when 5.2.6 began refusing `HeadObject` to an
+identity holding `s3:GetObject`, which AWS allows, and reddened
 `tests/state-backend` on every PR without a line of this repository
-changing. Keep the CLI version in a job matching
-the image version the compose profile runs.
+changing. Keep the CLI version in a job matching the image version the
+compose profile runs.
+
+Dependabot (`.github/dependabot.yml`) proposes weekly, grouped bumps for
+actions, Terraform providers, Dockerfile base images and compose images,
+so pinned does not mean stale. It deliberately skips `hashicorp/vault`,
+`prom/prometheus` and `prom/alertmanager`: each is paired with a tool
+version elsewhere (the Vault CLI and the `vault_version` defaults,
+`PROM_VERSION`, the alert-routing amtool image), and a bump that moved
+only one side would break that pairing. Upgrade those by hand, both
+sides in one PR.
 
 CI enforces several invariants worth knowing before you push:
 
