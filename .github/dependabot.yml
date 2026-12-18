@@ -1,0 +1,79 @@
+# Dependabot keeps the pinned versions in this repository current without
+# making them float. Every update arrives as a pull request that runs the
+# full CI suite, so a bump that breaks something is caught on its own PR
+# instead of reddening main (see "Versions are pinned on purpose" in
+# CLAUDE.md for why nothing here floats).
+#
+# Updates are grouped per ecosystem and run weekly, so a quiet week costs
+# at most a handful of PRs rather than one per dependency.
+version: 2
+
+updates:
+  # Workflow actions are pinned to full commit SHAs with the release tag in
+  # a trailing comment (`@<sha> # v7.0.1`). Dependabot reads that comment,
+  # and its PRs update the SHA and the comment together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Provider constraints and the committed .terraform.lock.hcl files. One
+  # entry per root module that carries a lock file.
+  - package-ecosystem: terraform
+    directories:
+      - /terraform/aws
+      - /terraform/aws/audit-anchors
+      - /terraform/aws/bootstrap
+      - /terraform/azure
+      - /terraform/azure/audit-anchors
+      - /terraform/azure/bootstrap
+    schedule:
+      interval: weekly
+    groups:
+      terraform-providers:
+        patterns: ["*"]
+
+  # Base images in docker/*/Dockerfile. Listed one by one rather than as
+  # /docker/*, because that glob also matches dev/, dex/, monitoring/ and
+  # mysql/, which hold config and no Dockerfile.
+  - package-ecosystem: docker
+    directories:
+      - /docker/alert-sink
+      - /docker/audit-collector
+      - /docker/tooling
+      - /docker/vault
+      - /docker/vault-agent
+      - /docker/vault-unseal
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+    ignore:
+      # The Vault version is one decision recorded in many places: these
+      # Dockerfiles, the Vault CLI that CI downloads, the Terraform
+      # `vault_version` defaults, and the upgrade test. A PR that moved
+      # only the Dockerfiles would leave the CLI and the images out of
+      # step, which CLAUDE.md asks us never to do. Upgrade Vault by hand,
+      # everywhere at once.
+      - dependency-name: hashicorp/vault
+
+  # Images in the dev compose stack.
+  - package-ecosystem: docker-compose
+    directory: /docker/dev
+    schedule:
+      interval: weekly
+    groups:
+      compose-images:
+        patterns: ["*"]
+    ignore:
+      # Both are matched by a tool version elsewhere: Prometheus by the
+      # promtool CI downloads (PROM_VERSION in ci.yml), Alertmanager by
+      # the image tests/alert-routing runs amtool from. Bump each by hand
+      # alongside its partner so the rules are checked by the same
+      # version that evaluates them.
+      - dependency-name: prom/prometheus
+      - dependency-name: prom/alertmanager

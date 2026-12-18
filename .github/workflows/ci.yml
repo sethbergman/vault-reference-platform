@@ -1,5 +1,12 @@
 name: CI
 
+# Every action below is pinned to a full commit SHA, with the release tag
+# it was taken from in a trailing comment. A tag can be moved to different
+# code after the fact; a SHA cannot, so a pin means this workflow runs
+# exactly the code that was reviewed. Dependabot (.github/dependabot.yml)
+# proposes updates as PRs and rewrites the SHA and the comment together.
+# When adding an action, pin it the same way: `owner/action@<sha> # vX.Y.Z`.
+
 on:
   pull_request:
   push:
@@ -10,8 +17,8 @@ jobs:
     name: Terraform fmt/validate/test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: hashicorp/setup-terraform@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           # terraform_wrapper wraps the binary in a script that mangles
           # exit codes and output, which breaks `terraform test`.
@@ -98,8 +105,8 @@ jobs:
     name: Ansible lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - run: pip install ansible-lint
@@ -118,7 +125,7 @@ jobs:
     name: Shellcheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run shellcheck
         run: |
           sudo apt-get update && sudo apt-get install -y shellcheck
@@ -161,7 +168,7 @@ jobs:
       # check compares the roadmap's Shipped table against the newest
       # release tag, and the default shallow checkout carries no tags --
       # which would leave that half reporting a skip CI never reads.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -175,7 +182,7 @@ jobs:
     name: Cloud pre-flight (static)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Everything about a cloud apply that can be settled without one.
       # Cross-layer agreement that no other job can see: Terraform against
@@ -189,8 +196,8 @@ jobs:
     name: Markdown lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: DavidAnson/markdownlint-cli2-action@v24
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DavidAnson/markdownlint-cli2-action@21c1be1b93ad9ed58fa840aacc3f279cde2a72ff # v24.2.0
         with:
           globs: "**/*.md"
 
@@ -198,7 +205,7 @@ jobs:
     name: Docs index
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # docs/README.md is generated from the H1 and H2 headings of every
       # file in docs/. A hand-edit to it, a renamed section, or a new
@@ -217,14 +224,14 @@ jobs:
     name: Cloud apply (emulated AWS API)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
           terraform_version: "1.15.9"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -246,14 +253,14 @@ jobs:
     name: Cloud apply (as a non-administrator)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
           terraform_version: "1.15.9"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -277,14 +284,14 @@ jobs:
     name: State backend + bootstrap ordering (emulated AWS API)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
           terraform_version: "1.15.9"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -313,14 +320,14 @@ jobs:
     name: Audit anchors shipped to locked storage (emulated AWS API)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
           terraform_version: "1.15.9"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -356,7 +363,7 @@ jobs:
     name: Seal migration, both directions (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Vault CLI
         run: |
@@ -382,7 +389,7 @@ jobs:
     name: Rate limit quotas (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Vault CLI
         run: |
@@ -406,7 +413,7 @@ jobs:
     name: Key rotation and recovery rekey (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Vault CLI
         run: |
@@ -430,9 +437,9 @@ jobs:
     name: Restore a snapshot read back from object storage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -469,7 +476,7 @@ jobs:
     name: Deploy + smoke test (Docker Compose)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Bring up the local HA Vault cluster (Transit auto-unseal + monitoring)
         run: |
@@ -540,7 +547,7 @@ jobs:
     name: AppRole bootstrap + secret_id rotation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install vault CLI
         run: |
@@ -629,7 +636,7 @@ jobs:
       # also exactly why bound claims matter.
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install vault CLI
         run: |
@@ -732,7 +739,7 @@ jobs:
     name: Human OIDC login (Dex)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install vault CLI
         run: |
@@ -915,7 +922,7 @@ jobs:
     name: DR restore drill
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run the disaster recovery drill
         run: ./scripts/dr-drill.sh
@@ -930,7 +937,7 @@ jobs:
     name: Rolling upgrade tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/vault-upgrade.sh
         run: ./tests/upgrade/run-tests.sh
@@ -939,9 +946,9 @@ jobs:
     name: Terraform to Ansible handoff tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -963,7 +970,7 @@ jobs:
     name: Scheduled snapshot tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/snapshot.sh
         run: ./tests/snapshot/run-tests.sh
@@ -972,7 +979,7 @@ jobs:
     name: Cloud DR drill tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The only thing here that has ever restored a cloud cluster, run by
       # hand, once per cluster, on a day somebody has a cluster to spend.
@@ -986,7 +993,7 @@ jobs:
     name: Vault PKI node certificate tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/bootstrap-pki.sh and scripts/issue-node-cert.sh
         run: ./tests/pki/run-tests.sh
@@ -995,7 +1002,7 @@ jobs:
     name: Replacement node certificate tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # openssl and jq ship on the runner. SSM and instance metadata are
       # shims; the CA and every leaf are real openssl output, and the
@@ -1007,7 +1014,7 @@ jobs:
     name: Integration (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The scripts run as a host process against the cluster's published
       # ports, the way they would on a real node — so the runner needs the
@@ -1035,7 +1042,7 @@ jobs:
     name: Dynamic database credentials tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/bootstrap-database-secrets.sh
         run: ./tests/database/run-tests.sh
@@ -1044,7 +1051,7 @@ jobs:
     name: Alert routing tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install PyYAML
         run: pip install --quiet pyyaml
@@ -1061,7 +1068,7 @@ jobs:
     name: Alerting rule tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # promtool ships with Prometheus. Pinned to the same version the
       # compose profile runs, so a rule that passes here is one that
@@ -1081,7 +1088,7 @@ jobs:
     name: Audit device tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/bootstrap-audit.sh
         run: ./tests/audit/run-tests.sh
@@ -1090,7 +1097,7 @@ jobs:
     name: Audit chain and anchor tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise the collector's chaining and its verifier
         run: ./tests/audit-chain/run-tests.sh
@@ -1099,7 +1106,7 @@ jobs:
     name: PKI migration driver tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/migrate-to-vault-pki.sh
         run: ./tests/pki-migration/run-tests.sh
@@ -1108,7 +1115,7 @@ jobs:
     name: Vault Agent bootstrap tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Exercise scripts/bootstrap-agent.sh
         run: ./tests/agent/run-tests.sh
@@ -1117,7 +1124,7 @@ jobs:
     name: Azure Bastion proxy tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Covers scripts/bastion-proxy.sh against a fake az CLI. That script
       # is the Azure profile's only route to a node — the nodes have no
@@ -1134,7 +1141,7 @@ jobs:
     name: Autopilot configuration tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Covers scripts/configure-autopilot.sh against a fake vault CLI:
       # that it counts voters rather than assuming three, refuses a
@@ -1152,7 +1159,7 @@ jobs:
     name: Autopilot prunes a replaced voter (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same reason as the integration job: the suite drives the cluster
       # from the host, through the published ports, so the runner needs
@@ -1194,7 +1201,7 @@ jobs:
     name: Quorum loss and recovery (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Vault CLI
         run: |
@@ -1227,7 +1234,7 @@ jobs:
     name: Root token lifecycle (real cluster)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the Vault CLI
         run: |
@@ -1259,7 +1266,7 @@ jobs:
     name: recover-quorum.sh on a real node (shims)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The --service-name path had no test: tests/quorum-recovery runs
       # the compose path against a real cluster, and the one an operator
@@ -1276,7 +1283,7 @@ jobs:
     name: Cloud pre-flight and teardown tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # These cover the decisions the scripts make — whether a missing
       # key pair fails or warns, whether teardown empties the bucket
@@ -1292,19 +1299,19 @@ jobs:
     name: Security scanning
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # gitleaks needs history to scan past commits, not just the tip.
           # A secret committed and then removed is still a leaked secret.
           fetch-depth: 0
 
       - name: Scan for committed secrets
-        uses: gitleaks/gitleaks-action@v3
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Scan Terraform and Dockerfiles for misconfigurations
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: .
