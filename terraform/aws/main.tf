@@ -27,7 +27,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.75"
     }
     # Used only to suffix the snapshot bucket name, which has to be
     # globally unique across every AWS account.

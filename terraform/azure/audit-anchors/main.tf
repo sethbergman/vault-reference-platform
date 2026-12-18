@@ -54,7 +54,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "~> 3.0"
+      version = "~> 5.16"
     }
     # Storage account names are globally unique across all of Azure, the
     # same constraint the state account has in ../bootstrap/main.tf.

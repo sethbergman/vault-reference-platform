@@ -32,7 +32,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.75"
     }
     # The bucket name has to be globally unique across every AWS account,
     # the same constraint the snapshot bucket has in ../storage.tf.

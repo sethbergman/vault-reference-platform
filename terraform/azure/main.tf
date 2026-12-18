@@ -19,7 +19,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "~> 3.0"
+      version = "~> 5.16"
     }
     # Used only to suffix the storage account name, which has to be
     # globally unique across all of Azure.
