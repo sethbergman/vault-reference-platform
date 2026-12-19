@@ -35,6 +35,16 @@ updates:
     groups:
       terraform-providers:
         patterns: ["*"]
+    ignore:
+      # Minor and patch releases only. Both cloud profiles were proven by
+      # real applies on hashicorp/aws 5.x and hashicorp/azurerm 3.x (see
+      # docs/cloud-apply.md); a major version renames and removes
+      # arguments, so it is a migration with its own PR and its own
+      # evidence, not a weekly bump. The first one Dependabot offered
+      # (aws 5 to 6, azurerm 3 to 5, together) failed validate on Azure
+      # with two arguments that no longer exist.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # Base images in docker/*/Dockerfile. Listed one by one rather than as
   # /docker/*, because that glob also matches dev/, dex/, monitoring/ and
