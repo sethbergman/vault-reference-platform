@@ -541,6 +541,10 @@ aws iam create-policy --policy-name vault-reference-terraform-apply \
     --policy-document file://examples/policies/aws-terraform-apply.json
 aws iam create-policy --policy-name vault-reference-terraform-state \
     --policy-document file://state-policy.json
+# Created now, attached at N6 and not before: N6 watches the teardown
+# stop without it first.
+aws iam create-policy --policy-name vault-reference-terraform-teardown \
+    --policy-document file://examples/policies/aws-terraform-teardown.json
 ```
 
 Attach both to a role with no other policy, plus an inline statement
@@ -645,27 +649,32 @@ the 2026-09-24 account did not.
 ./scripts/teardown-cloud.sh --cloud aws
 ```
 
-**Expect it to stop before destroying anything, unless the role has
-been given the three S3 actions below.** The apply policy carries none of
-`s3:ListBucketVersions`, `s3:DeleteObject` or `s3:DeleteObjectVersion`,
-because nothing in an emulated apply and destroy writes a snapshot, so
-nothing read off one empties a bucket. As the role, the script's
-`list-object-versions` is refused. Until 2026-12-11 the script read that
-as an empty bucket and went on to a destroy that would stop on
-`BucketNotEmpty` partway; it now exits non-zero at the listing, before
-`terraform destroy` runs, prints the refusal AWS gave, and names the three
-actions. `tests/cloud-preflight` pins that against a shim; AWS has not
-been seen doing it.
+**Expect it to stop before destroying anything, the first time.** The
+role holds the apply and state policies and not yet the teardown policy,
+so it has none of `s3:ListBucketVersions`, `s3:DeleteObject` or
+`s3:DeleteObjectVersion`, and the script's `list-object-versions` is
+refused. The script exits non-zero at the listing, before
+`terraform destroy` runs, prints the refusal AWS gave, and names the
+three actions. `tests/least-privilege-apply` watches that against the
+emulator; AWS has not been seen doing it.
+
+Record the refusal and which action it named. Then attach
+`vault-reference-terraform-teardown` to the role and run it again.
+
+**Expect** the script to log `deleting N Versions` for every snapshot
+the timer wrote, then `deleting N DeleteMarkers` if the lifecycle rule
+has expired any, and then the destroy. This is the first evaluation of
+`s3:DeleteObjectVersion` by anything: the emulator checks a batch delete
+as `s3:DeleteObject` alone, so a file without it passes there, and AWS
+would refuse each key. Of the policy's scope, the bucket name must match
+`*-vault-snapshots-*`; a refusal at the listing on the second run means
+it does not.
 
 **Failure looks like:** the script reaching `=== terraform destroy ===`
 with the bucket not emptied, or looping on `delete-objects`. Either is a
-defect in the script, not a missing permission.
-
-Record the refusal and which action it named. Then either attach the
-three actions to the role and run the teardown again, which is the first
-evaluation of them by anything, or empty the bucket as an administrator
-and run it again as the role. Where the three actions live afterwards is
-Seth's decision (see [least-privilege.md](least-privilege.md#what-this-does-not-claim)).
+defect in the script, not a missing permission. `delete-objects refused`
+on the second run, naming `AccessDenied` per key, is a missing permission
+and the file gains it.
 
 ### Recording it
 

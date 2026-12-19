@@ -178,7 +178,12 @@ the four, the instance-refresh actions, come from provider source and
 nothing evaluates them: moto does not implement instance refresh. It is
 sufficient against the emulator and unproven against AWS — the S3
 statement has never been evaluated by anything, because moto names S3
-actions from botocore operation names rather than IAM ones. See `docs/least-privilege.md`.
+actions from botocore operation names rather than IAM ones. The three S3
+actions a teardown needs to empty the snapshot bucket are deliberately
+not in it — they can delete every snapshot — and live in
+`examples/policies/aws-terraform-teardown.json`, attached only to whoever
+tears down; moto does evaluate two of those three. See
+`docs/least-privilege.md`.
 
 **The Azure apply found nineteen defects, and the profile could not have
 applied as written** — not on that subscription, not on any. None was
@@ -401,7 +406,7 @@ Per-suite requirements:
 | upgrade | bash, curl, unzip, jq, sha256sum, python3 |
 | integration | docker compose, vault CLI, jq, openssl, curl |
 | cloud-apply-emulated | terraform, python3 with `moto[server]`, curl |
-| least-privilege-apply | terraform, python3 with `moto[server]` and boto3, curl, jq |
+| least-privilege-apply | terraform, python3 with `moto[server]` and boto3, curl, jq, aws |
 | state-backend | terraform, python3 with `moto[server]` (brings boto3), curl |
 | audit-anchor-worm | terraform, python3 with `moto[server]`, curl, aws, sha256sum |
 | autopilot | bash, jq |

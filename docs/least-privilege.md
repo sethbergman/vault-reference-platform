@@ -26,6 +26,17 @@ aws iam attach-role-policy \
     --policy-arn arn:aws:iam::<account>:policy/vault-reference-terraform-apply
 ```
 
+Whoever tears the profile down also needs
+[`aws-terraform-teardown.json`](../examples/policies/aws-terraform-teardown.json),
+attached beside the apply policy rather than folded into it — see
+[the teardown](#the-teardown-which-is-a-policy-of-its-own) for why:
+
+```bash
+aws iam create-policy \
+    --policy-name vault-reference-terraform-teardown \
+    --policy-document file://examples/policies/aws-terraform-teardown.json
+```
+
 Then ask whether it worked, before spending anything:
 
 ```bash
@@ -75,8 +86,10 @@ S3 is the exception, and is the weakest part of the file. moto names S3
 actions from **botocore operation names** rather than IAM action names: a
 bucket `HEAD` is checked as `s3:HeadBucket`, which IAM does not have at all.
 So the 22 S3 actions are mapped by hand from the 25 bucket request shapes the
-recording captured, using documented IAM names, and the emulator is handed
-`s3:*` instead of being asked to check them.
+recording captured, using documented IAM names, and the emulator is handed a
+stand-in instead of being asked to check them: `s3:*` with the three
+teardown actions carved out, for the reason
+[the teardown](#the-teardown-which-is-a-policy-of-its-own) gives.
 
 Note how many of those 22 are reads. `aws_s3_bucket` refreshes by asking the
 bucket about every feature it might have — website, CORS, logging,
@@ -121,6 +134,78 @@ the file and was not added: the 2026-09-24 bump against a real account
 reported one change, the launch template, and the six are the emulator
 disagreeing with itself rather than the profile asking for anything.
 
+## The teardown, which is a policy of its own
+
+`scripts/teardown-cloud.sh` empties the versioned snapshot bucket before
+it destroys, because `terraform destroy` stops on `BucketNotEmpty` once
+Vault has written one snapshot. Emptying it takes `list-object-versions`
+and `delete-objects`, which need `s3:ListBucketVersions`,
+`s3:DeleteObject` and `s3:DeleteObjectVersion`. None of the three is in
+the apply policy, and none will be: that was decided on 2026-12-19.
+
+The reason is what they allow. An identity holding them can delete every
+snapshot the cluster has ever taken, and building, upgrading and even
+destroying an empty profile need none of that. In the apply policy, every
+CI pipeline and every operator that can run `terraform apply` could also
+erase the backups. So the three live in
+[`aws-terraform-teardown.json`](../examples/policies/aws-terraform-teardown.json),
+attached only to whoever tears down, alongside the apply policy, because
+the teardown also runs `terraform destroy`.
+
+Its `Resource` is the snapshot buckets this profile names,
+`*-vault-snapshots-*` and the objects in them, rather than `*`. The
+state bucket (`*-tfstate-*`) and the audit-anchor bucket
+(`*-audit-anchors-*`) fall outside it, so the identity that empties one
+cluster's backups cannot reach the state of every cluster in the account.
+The pattern follows `terraform/aws/storage.tf`; rename the bucket there
+and the teardown is refused at the listing, which is a loud stop before
+destroy rather than a quiet one after.
+
+Without the file, the teardown stops at the listing, prints AWS's
+refusal, and names the three actions. It destroys nothing, so attaching
+the file and running it again is the whole recovery.
+
+`tests/least-privilege-apply` evaluates it against the emulator. It
+applies the profile, writes two versions of one snapshot and a delete
+marker over another as a separate identity standing in for the Vault
+node, and then runs the real teardown script three times on that one
+apply:
+
+| As | Expect |
+|---|---|
+| the apply policy alone | stops at the listing; every resource still in state |
+| apply plus teardown, minus `s3:DeleteObject` | the listing succeeds, the delete is refused; every resource still in state |
+| apply plus teardown | deletes exactly 3 versions and 1 marker, then destroys every resource |
+
+A fourth case asks for a version listing on a bucket outside the pattern,
+as the teardown identity, and requires a refusal, so the scoping is
+evaluated as well as the actions. Three mutations were watched to fail:
+scoping the file to `*-tfstate-*`, dropping `s3:ListBucketVersions` from
+it, and putting the stand-in back to `s3:*`.
+
+That last one is why the stand-in changed. The suite used to hand the
+emulator `s3:*` in place of the apply policy's S3 statement, which also
+granted the three actions, so no case could tell an identity holding the
+teardown policy from one without it. The stand-in is now `s3:*` with the
+three carved out, and `setup_identity.py` refuses to run if a pattern in
+it would match one of them. The three are also the part of S3 the
+emulator can check at all: moto names a version listing
+`s3:ListBucketVersions` and a batch delete `s3:DeleteObject`, as IAM
+does, where most bucket requests carry botocore operation names.
+
+**`s3:DeleteObjectVersion` is not evaluated.** moto checks a batch delete
+as `s3:DeleteObject` alone, against the bucket's ARN. AWS checks
+`s3:DeleteObjectVersion` for every key carrying a `VersionId`, which is
+every key this script deletes, against the object's ARN. So the emulator
+would pass a file without it, and AWS would refuse each key under
+`Errors`. The suite pins that the action is in the file, which is all it
+can do; [item N6](cloud-apply.md#n6-teardown-as-the-role) of the fifth
+AWS session is the first thing that will evaluate it. The same gap is why
+the file lists both ARN forms for every action rather than splitting the
+listing onto the bucket and the deletes onto its objects: the emulator
+evaluates the deletes against the bucket, and AWS ignores an ARN form an
+action does not apply to.
+
 ## What keeps it true
 
 [`tests/least-privilege-apply`](../tests/least-privilege-apply/run-tests.sh)
@@ -144,8 +229,14 @@ identity and requires the launch template's `latest_version` to move by
 one, not only the command to succeed: a bump that changes nothing also
 succeeds, with every permission or none.
 
+Then [the teardown cases](#the-teardown-which-is-a-policy-of-its-own),
+against an apply of their own with snapshots in the bucket.
+
 The suite also asserts the file names every action with no wildcard, lists
-each once, and fits IAM's 6144-character managed-policy limit. It is at 4718,
+each once, and fits IAM's 6144-character managed-policy limit. It asserts
+the decision too: the apply policy carries no S3 delete but
+`s3:DeleteBucket`, checked by prefix so `s3:DeleteObjectTagging` cannot
+arrive unnoticed, and the teardown policy carries exactly the three. It is at 4718,
 so there is room, and when there is not the policy has to be split and these
 instructions change.
 
@@ -163,8 +254,9 @@ done. A bisecting version of that is the next narrowing worth having.
 
 **It is not resource-scoped.** Every statement is `Resource: "*"`. This
 narrows what the identity can do, not what it can do it to. The ARNs are not
-known until apply time, and a resource-scoped version is separate work the
-emulator cannot check either.
+known until apply time, and a resource-scoped version is separate work.
+The teardown policy is the exception, scoped by bucket name because what
+it allows is worth narrowing most.
 
 **It does not cover the state backend.** `terraform/aws/bootstrap` creates
 the state bucket, and reading and writing state is a different identity
@@ -180,21 +272,11 @@ do not. See
 [terraform-state.md](terraform-state.md#who-may-reach-the-state). An
 identity that runs `init` as well as `apply` attaches both.
 
-**It does not cover the teardown.** `scripts/teardown-cloud.sh` empties
-the versioned snapshot bucket before it destroys, with
-`list-object-versions` and `delete-objects`, and that needs
-`s3:ListBucketVersions`, `s3:DeleteObject` and `s3:DeleteObjectVersion`.
-None is in the file, because the recording behind it never wrote a
-snapshot, so nothing read off it empties a bucket. As an identity holding
-only this file the teardown stops at the listing, before `terraform
-destroy` runs, and names the three actions. Until 2026-12-11 it read the
-refusal as an empty bucket and went on to a destroy that would remove
-most of the profile and then stop on `BucketNotEmpty`;
-`tests/cloud-preflight` now fails if it does that again. Whether the three
-belong in this file or in a statement attached only to whoever tears down
-is undecided: they let an identity delete every snapshot in the bucket,
-which building the cluster does not need. Nothing has evaluated them
-against the emulator or against AWS.
+**The teardown policy is not proven either.** Two of its three actions
+are evaluated against the emulator and none against AWS, and its scope is
+a name pattern, which narrows it to snapshot buckets of any cluster in the
+account rather than to one. See
+[the teardown](#the-teardown-which-is-a-policy-of-its-own).
 
 **No real AWS account has seen it.** Every result above comes from an
 emulator. moto's evaluator is an approximation of IAM's: no service control
