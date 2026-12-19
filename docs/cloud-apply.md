@@ -553,6 +553,88 @@ is a session aid, not something the profile needs, and it is the only
 way the pre-flight's simulation runs as the role rather than warning;
 record that it was there.
 
+**Who may assume it.** The role trusts the account and, by condition,
+only the administrator running the session. Naming the account rather
+than the administrator directly is what lets this work when that
+administrator is itself a role session: an IAM Identity Center role has
+a generated name, and a trust policy's `Principal` takes no wildcard,
+where `aws:PrincipalArn` in a condition does.
+
+```bash
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+# The administrator's ARN as IAM sees it: an IAM user's ARN as is, or
+# for Identity Center arn:aws:iam::<account>:role/aws-reserved/
+# sso.amazonaws.com/AWSReservedSSO_<set>_* (the role, not the session).
+ADMIN_ARN=arn:aws:iam::${ACCOUNT}:user/your-admin
+
+cat > trust.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": { "AWS": "arn:aws:iam::${ACCOUNT}:root" },
+    "Action": "sts:AssumeRole",
+    "Condition": { "ArnLike": { "aws:PrincipalArn": "${ADMIN_ARN}" } }
+  }]
+}
+EOF
+aws iam create-role --role-name vault-reference-terraform \
+    --assume-role-policy-document file://trust.json
+for p in vault-reference-terraform-apply vault-reference-terraform-state; do
+    aws iam attach-role-policy --role-name vault-reference-terraform \
+        --policy-arn "arn:aws:iam::${ACCOUNT}:policy/${p}"
+done
+cat > simulate-self.json <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "iam:SimulatePrincipalPolicy",
+    "Resource": "arn:aws:iam::${ACCOUNT}:role/vault-reference-terraform"
+  }]
+}
+EOF
+aws iam put-role-policy --role-name vault-reference-terraform \
+    --policy-name simulate-self --policy-document file://simulate-self.json
+```
+
+No path on the role. The pre-flight turns the assumed-role session ARN
+back into `arn:aws:iam::<account>:role/<name>` to simulate against it,
+and that rewrite drops a path.
+
+**How the session becomes it.** A profile in `~/.aws/config` that
+assumes the role from the administrator's own profile, so the CLI,
+Terraform and the scripts all reach it the same way:
+
+```ini
+[profile vault-terraform]
+role_arn = arn:aws:iam::<account>:role/vault-reference-terraform
+source_profile = your-admin-profile
+role_session_name = vault-fifth-session
+region = us-east-1
+```
+
+```bash
+# In the shell that runs Terraform, and only there.
+export AWS_PROFILE=vault-terraform
+aws sts get-caller-identity   # expect assumed-role/vault-reference-terraform/
+```
+
+Keep a second shell without it for everything the checklist leaves with
+the administrator: creating and attaching policies, the operational
+scripts and the `vault` commands. A refusal in the wrong shell reads as a
+policy gap and is not one, so check the caller before recording any.
+
+**What is not known yet:** how a long apply behaves across the
+credential's expiry. When the administrator is itself a role session,
+assuming this role is role chaining, and AWS caps a chained session at
+one hour whatever the role's maximum. A profile with `source_profile`
+re-assumes when the credential expires, and N3 and N5 can each run past
+an hour; whether the provider picks up the new credential mid-apply is
+something this session will see, not something anything here has
+watched. If it does not, the refusal is an expired token, not a missing
+action, and the next apply picks up where state left off.
+
 The state bucket from 2026-09-17 survives teardown by design, so the
 bootstrap is not re-applied. Its `state_policy` output is newer than the
 bucket: run `terraform -chdir=terraform/aws/bootstrap apply` as an
