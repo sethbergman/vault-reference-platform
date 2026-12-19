@@ -5,7 +5,7 @@
 # Previously this was the stock alpine/socat image with an OPEN: target.
 # That appended bytes and offered no way to tell whether the bytes were
 # still the ones Vault sent.
-FROM alpine:3.20
+FROM alpine:3.25
 
 # socat    — the listener, as before
 # coreutils — sha256sum with predictable output across busybox versions
