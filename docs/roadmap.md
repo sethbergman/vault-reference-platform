@@ -181,20 +181,19 @@ does not.
 
 ### To 2026-12-26
 
-- **Where the teardown's three actions live.** Waiting on Seth, and the
-  other half of the entry above. `s3:ListBucketVersions`,
-  `s3:DeleteObject` and `s3:DeleteObjectVersion` let an identity delete
-  every snapshot in the bucket, which building the cluster does not need,
-  so putting them in the apply policy widens what that identity can
-  destroy. The alternative is a statement of its own that an operator
-  attaches only to whoever tears down. Until it is decided, item N6
-  expects the teardown to stop at the listing, which is now a loud stop
-  rather than a half-destroyed profile. Once decided, the actions are
-  added with a case in `tests/least-privilege-apply` that writes an
-  object to the bucket before the destroy, so the emulator evaluates the
-  listing and the deletes; moto names S3 actions from botocore operation
-  names, so whether that case can evaluate them is the first thing to
-  find out.
+- **Where the teardown's three actions live.** Decided on 2026-12-19,
+  in a policy of their own:
+  [`aws-terraform-teardown.json`](../examples/policies/aws-terraform-teardown.json),
+  attached only to whoever tears down, scoped to `*-vault-snapshots-*`,
+  so the apply identity cannot delete a snapshot. `tests/least-privilege-apply`
+  now writes snapshots before a teardown and runs the real script three
+  times: refused at the listing without the file, refused at the delete
+  without `s3:DeleteObject`, and with it every version and marker gone
+  and every resource destroyed. The first thing to find out was whether
+  the emulator could evaluate S3 actions at all, and the answer is two
+  of three: `s3:DeleteObjectVersion` it never checks, so that one waits
+  for item N6. See
+  [least-privilege.md](least-privilege.md#the-teardown-which-is-a-policy-of-its-own).
 - **An Azure role definition.** Landed; see the entry above. What is
   left of it is the Azure session's to settle.
 - **The Azure session's checklist**: the PKI migration with
@@ -223,8 +222,8 @@ mapped by hand from request shapes rather than derived, and it is the
 one part of the file nothing has evaluated. Each refusal names the
 action; the file gains it, with the request that needed it recorded
 beside it. Item N6 now expects the teardown to stop before destroying
-anything unless the role has been given the three actions above, and
-says what to do in each case.
+anything until the role is given the teardown policy, and then to
+evaluate the one action the emulator cannot.
 
 If the session does not happen, the next revision says so and moves the
 date, rather than letting it slide.

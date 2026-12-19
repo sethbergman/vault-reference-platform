@@ -267,16 +267,32 @@ jobs:
       - name: Install the AWS API emulator
         run: pip install 'moto[server]==5.2.5' boto3
 
+      # The teardown cases run scripts/teardown-cloud.sh itself, which
+      # empties the snapshot bucket through the AWS CLI. Pinned to the
+      # version the other jobs here install, for the reason given there.
+      - name: Install the AWS CLI
+        run: |
+          curl -fsSL \
+            "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.22.35.zip" \
+            -o /tmp/awscliv2.zip
+          unzip -q -o /tmp/awscliv2.zip -d /tmp
+          sudo /tmp/aws/install --update
+          aws --version
+
       # Every real apply of these profiles ran as an administrator, so the
       # question "what does this actually need?" had no answer. This applies
       # and destroys the profile as an IAM user holding only
       # examples/policies/aws-terraform-apply.json, against an emulator that
       # enforces IAM, and removes one action at a time to check that its own
-      # positive result means something.
+      # positive result means something. Then it writes snapshots and runs
+      # the teardown as identities with and without
+      # examples/policies/aws-terraform-teardown.json.
       #
       # The emulator is not IAM: no SCPs, no permission boundaries, and it
       # names S3 actions from botocore operation names rather than IAM ones,
-      # so S3 is excluded from what this proves. See docs/least-privilege.md.
+      # so the apply policy's S3 statement is excluded from what this
+      # proves. Two of the teardown's three actions it does name as IAM
+      # does, and evaluates. See docs/least-privilege.md.
       - name: Apply the AWS profile as a narrow identity
         run: ./tests/least-privilege-apply/run-tests.sh
 

@@ -25,7 +25,10 @@
 # If the bucket cannot be listed or emptied, this stops before destroy
 # rather than starting one it knows will stop halfway. Emptying needs
 # s3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion,
-# which examples/policies/aws-terraform-apply.json does not carry.
+# which examples/policies/aws-terraform-apply.json does not carry on
+# purpose: they can delete every snapshot. Attach
+# examples/policies/aws-terraform-teardown.json beside it to whoever
+# runs this (docs/least-privilege.md).
 #
 # Azure: nothing blocks destroy, but the Key Vault does not actually go
 # away. purge_protection_enabled is on and cannot be turned off, so the
@@ -180,7 +183,8 @@ if [[ "$CLOUD" == "aws" ]]; then
             # it emptied the bucket. An identity holding only
             # examples/policies/aws-terraform-apply.json is refused both,
             # because nothing an apply or a destroy does lists or deletes
-            # object versions. Stopping here destroys nothing; the
+            # object versions; examples/policies/aws-terraform-teardown.json
+            # is what grants them. Stopping here destroys nothing; the
             # operator fixes the permission and runs this again.
             #
             # delete-objects can also fail without failing: S3 answers 200
@@ -202,7 +206,7 @@ if [[ "$CLOUD" == "aws" ]]; then
                             break 2
                         fi
                         sed 's/^/  aws: /' "${WORK}/list.err" >&2
-                        die "Could not list ${what} in ${BUCKET}, so it cannot be emptied. terraform destroy has not run; it would remove most of the profile and then stop on BucketNotEmpty. Emptying a versioned bucket needs s3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion on it, which the apply policy does not grant (docs/least-privilege.md)."
+                        die "Could not list ${what} in ${BUCKET}, so it cannot be emptied. terraform destroy has not run; it would remove most of the profile and then stop on BucketNotEmpty. Emptying a versioned bucket needs s3:ListBucketVersions, s3:DeleteObject and s3:DeleteObjectVersion on it, which the apply policy does not grant. Attach examples/policies/aws-terraform-teardown.json as well and run this again (docs/least-privilege.md)."
                     fi
 
                     # An empty listing renders as {"Objects": null}.

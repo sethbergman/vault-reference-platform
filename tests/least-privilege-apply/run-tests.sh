@@ -91,7 +91,39 @@
 # a create nothing works without, a read nobody would think to grant, and a
 # read of something the profile itself created.
 #
-# Requirements: terraform, python3 with moto[server] and boto3, curl, jq
+# WHY THE TEARDOWN HAS A CASE OF ITS OWN
+#
+# The destroy above runs against an empty bucket, because nothing in an
+# emulated apply writes a snapshot. A real one is never empty: the timer
+# writes a snapshot within the hour, versioning keeps every one, and
+# `terraform destroy` stops on BucketNotEmpty. scripts/teardown-cloud.sh
+# empties the bucket first, and that needs three S3 actions the apply
+# policy deliberately does not carry -- s3:ListBucketVersions,
+# s3:DeleteObject, s3:DeleteObjectVersion -- because they let whoever holds
+# them delete every snapshot, and building the cluster does not need to.
+# They live in examples/policies/aws-terraform-teardown.json, attached only
+# to whoever tears down.
+#
+# So the teardown case writes objects first -- two versions of one key and a
+# delete marker on another, the two things a versioned bucket holds -- and
+# then runs the real teardown script three times against one apply:
+#
+#   as the apply identity      it must stop at the listing, destroying
+#                              nothing
+#   as one lacking DeleteObject  it must stop at the delete, destroying
+#                              nothing. Not the action the first stop names
+#                              first, which is the point of choosing it
+#   as apply + teardown        it must empty the bucket, by the exact
+#                              counts written, and destroy everything
+#
+# Two of the three actions are evaluated here and one is not. moto checks a
+# version listing as s3:ListBucketVersions and a batch delete as
+# s3:DeleteObject, both as IAM names them, but never checks
+# s3:DeleteObjectVersion on a batch delete, which AWS does for every key
+# carrying a VersionId -- that is, for every key this script deletes. The
+# suite pins that the action is in the file, which is all it can do.
+#
+# Requirements: terraform, python3 with moto[server] and boto3, curl, jq, aws
 
 set -uo pipefail
 
@@ -99,6 +131,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TF_DIR="${REPO_ROOT}/terraform/aws"
 POLICY="${REPO_ROOT}/examples/policies/aws-terraform-apply.json"
+TEARDOWN_POLICY="${REPO_ROOT}/examples/policies/aws-terraform-teardown.json"
+TEARDOWN="${REPO_ROOT}/scripts/teardown-cloud.sh"
 
 OVERRIDE_SRC="${SCRIPT_DIR}/provider_override.tf"
 OVERRIDE_DST="${TF_DIR}/zz_leastpriv_override.tf"
@@ -152,12 +186,13 @@ trap cleanup EXIT
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
-for dep in terraform python3 curl jq; do
+for dep in terraform python3 curl jq aws; do
     command -v "$dep" >/dev/null 2>&1 || { red "ERROR: ${dep} not found on PATH"; exit 1; }
 done
 python3 -c "import moto, boto3" 2>/dev/null \
     || { red "ERROR: moto and boto3 are needed (pip install 'moto[server]' boto3)"; exit 1; }
 [[ -f "$POLICY" ]] || { red "ERROR: no policy at ${POLICY}"; exit 1; }
+[[ -f "$TEARDOWN_POLICY" ]] || { red "ERROR: no policy at ${TEARDOWN_POLICY}"; exit 1; }
 
 if [[ -f "$OVERRIDE_DST" || -f "$BACKEND_DST" ]]; then
     red "ERROR: ${TF_DIR} already has this suite's override files."
@@ -210,6 +245,7 @@ apply_as() {
         bad "the narrow identity could be created (${label})" "$(tail -5 "${WORK}/${label}-setup.log")"
         return 99
     fi
+    CREDS="$creds"
     read -r KEY_ID SECRET <<< "$creds"
 
     AWS_ACCESS_KEY_ID="$KEY_ID" AWS_SECRET_ACCESS_KEY="$SECRET" \
@@ -367,6 +403,140 @@ stop_moto
 
 # ---------------------------------------------------------------------------
 info ""
+info "=== The teardown empties a bucket only with the teardown policy ==="
+# ---------------------------------------------------------------------------
+# See WHY THE TEARDOWN HAS A CASE OF ITS OWN in the header.
+
+# Path-style addressing, for the same reason provider_override.tf sets it:
+# there is no wildcard DNS in front of the emulator.
+printf '[default]\ns3 =\n    addressing_style = path\n' > "${WORK}/aws-config"
+
+# creds_for <name> — the key pair setup_identity.py printed for that user.
+creds_for() {
+    awk -v n="$1" '$1 == n { print $2, $3 }' <<< "$CREDS"
+}
+
+# run_as <name|apply> <command...> — run one command as that identity.
+run_as() {
+    local who="$1"; shift
+    local key secret
+    if [[ "$who" == "apply" ]]; then
+        key="$KEY_ID"; secret="$SECRET"
+    else
+        read -r key secret <<< "$(creds_for "$who")"
+    fi
+    AWS_ACCESS_KEY_ID="$key" AWS_SECRET_ACCESS_KEY="$secret" \
+    AWS_DEFAULT_REGION=us-east-1 TF_IN_AUTOMATION=1 \
+    AWS_ENDPOINT_URL="$ENDPOINT" AWS_CONFIG_FILE="${WORK}/aws-config" \
+    AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+        "$@"
+}
+
+state_count() {
+    terraform -chdir="$TF_DIR" state list 2>/dev/null | wc -l | tr -d '[:space:]'
+}
+
+apply_as teardown --teardown "$TEARDOWN_POLICY" --teardown-without s3:DeleteObject
+rc=$?
+if [[ "$rc" == "0" ]]; then
+    BUCKET="$(terraform -chdir="$TF_DIR" output -raw vault_snapshot_bucket 2>/dev/null)"
+
+    # What a running cluster leaves: two versions of one snapshot, and a
+    # delete marker over another, which is what the lifecycle rule's expiry
+    # writes. Three versions and one marker, and the counts are pinned below.
+    printf 'snapshot one\n' > "${WORK}/one.snap"
+    printf 'snapshot two\n' > "${WORK}/two.snap"
+    WROTE=true
+    for step in "put-object --key snapshots/a.snap --body ${WORK}/one.snap" \
+                "put-object --key snapshots/a.snap --body ${WORK}/two.snap" \
+                "put-object --key snapshots/b.snap --body ${WORK}/one.snap" \
+                "delete-object --key snapshots/b.snap"; do
+        # shellcheck disable=SC2086  # word splitting is the point here
+        if ! run_as writer aws s3api $step --bucket "$BUCKET" \
+            >>"${WORK}/writer.log" 2>&1; then
+            WROTE=false
+        fi
+    done
+    if [[ "$WROTE" == true ]]; then
+        ok "the bucket holds snapshots before the teardown (${BUCKET})"
+    else
+        bad "the bucket holds snapshots before the teardown" "$(tail -5 "${WORK}/writer.log")"
+    fi
+    BEFORE_COUNT="$(state_count)"
+
+    # The scope is evaluated, not only the actions: the teardown identity is
+    # refused a version listing on a bucket the pattern does not name. The
+    # stand-in lets it create one, which a real teardown identity never
+    # needs to.
+    if run_as teardown aws s3api create-bucket --bucket unrelated-bucket \
+        >"${WORK}/scope.log" 2>&1; then
+        if run_as teardown aws s3api list-object-versions --bucket unrelated-bucket \
+            >>"${WORK}/scope.log" 2>&1; then
+            bad "the teardown policy reaches only snapshot buckets" \
+                "it listed the versions in unrelated-bucket"
+        elif grep -q 'AccessDenied' "${WORK}/scope.log"; then
+            ok "the teardown policy reaches only snapshot buckets"
+        else
+            bad "the teardown policy reaches only snapshot buckets" \
+                "$(tail -3 "${WORK}/scope.log")"
+        fi
+    else
+        bad "the teardown policy reaches only snapshot buckets" \
+            "could not create the unrelated bucket: $(tail -3 "${WORK}/scope.log")"
+    fi
+
+    # As the apply identity: refused at the listing.
+    run_as apply "$TEARDOWN" --cloud aws --dir "$TF_DIR" --yes \
+        >"${WORK}/teardown-as-apply.log" 2>&1
+    rc=$?
+    if [[ "$rc" != "0" ]] \
+       && grep -q 'Could not list Versions' "${WORK}/teardown-as-apply.log" \
+       && ! grep -q '=== terraform destroy ===' "${WORK}/teardown-as-apply.log" \
+       && [[ "$(state_count)" == "$BEFORE_COUNT" ]]; then
+        ok "as the apply identity, the teardown stops at the listing and destroys nothing"
+    else
+        bad "as the apply identity, the teardown stops at the listing and destroys nothing" \
+            "rc=${rc}, ${BEFORE_COUNT} -> $(state_count) resources; $(grep -E 'ERROR|===' "${WORK}/teardown-as-apply.log" | tail -3)"
+    fi
+
+    # Lacking s3:DeleteObject: the listing succeeds and the delete is
+    # refused, which S3 answers with 200 and an Errors list.
+    run_as teardown-without "$TEARDOWN" --cloud aws --dir "$TF_DIR" --yes \
+        >"${WORK}/teardown-as-without.log" 2>&1
+    rc=$?
+    if [[ "$rc" != "0" ]] \
+       && grep -q 'delete-objects refused Versions' "${WORK}/teardown-as-without.log" \
+       && ! grep -q '=== terraform destroy ===' "${WORK}/teardown-as-without.log" \
+       && [[ "$(state_count)" == "$BEFORE_COUNT" ]]; then
+        ok "without s3:DeleteObject, the teardown stops at the delete and destroys nothing"
+    else
+        bad "without s3:DeleteObject, the teardown stops at the delete and destroys nothing" \
+            "rc=${rc}, ${BEFORE_COUNT} -> $(state_count) resources; $(grep -E 'ERROR|===' "${WORK}/teardown-as-without.log" | tail -3)"
+    fi
+
+    # With both policies: empties the bucket by the counts written, then
+    # destroys everything.
+    run_as teardown "$TEARDOWN" --cloud aws --dir "$TF_DIR" --yes \
+        >"${WORK}/teardown-as-teardown.log" 2>&1
+    rc=$?
+    if [[ "$rc" == "0" ]] \
+       && grep -q 'deleting 3 Versions' "${WORK}/teardown-as-teardown.log" \
+       && grep -q 'deleting 1 DeleteMarkers' "${WORK}/teardown-as-teardown.log" \
+       && grep -q 'Destroy completed' "${WORK}/teardown-as-teardown.log" \
+       && [[ "$(state_count)" == "0" ]]; then
+        ok "with the teardown policy, it empties 3 versions and 1 marker and destroys all ${BEFORE_COUNT} resources"
+    else
+        bad "with the teardown policy, it empties the bucket and destroys everything" \
+            "rc=${rc}, $(state_count) resources left; $(grep -E 'deleting|ERROR|Error:|===' "${WORK}/teardown-as-teardown.log" | tail -6)"
+    fi
+elif [[ "$rc" != "99" ]]; then
+    bad "the teardown case's apply succeeds" \
+        "$(grep -iE 'not authorized|AccessDenied|Error:' "${WORK}/teardown-apply.log" | head -4)"
+fi
+stop_moto
+
+# ---------------------------------------------------------------------------
+info ""
 info "=== The policy file itself ==="
 # ---------------------------------------------------------------------------
 # IAM's managed-policy limit is 6144 characters and excludes whitespace, so
@@ -417,6 +587,27 @@ if [[ -z "$REFRESH_MISSING" ]]; then
 else
     bad "and carries the three instance-refresh actions nothing here can evaluate" \
         "missing:${REFRESH_MISSING} -- the bump's refresh would be refused on AWS"
+fi
+
+# Where the teardown's three actions live is a decision, and these pin it.
+# The apply policy carries no S3 delete but the bucket's own -- checked by
+# prefix rather than by the three names, so `s3:DeleteObjectTagging` or a
+# wildcard cannot arrive unnoticed -- and the teardown policy carries the
+# three and nothing else.
+APPLY_S3_DELETES="$(jq -r '[.Statement[].Action[] | select(test("^s3:(Delete|ListBucketV)"))] | sort | join(" ")' "$POLICY")"
+if [[ "$APPLY_S3_DELETES" == "s3:DeleteBucket" ]]; then
+    ok "the apply policy can delete the bucket and nothing in it"
+else
+    bad "the apply policy can delete the bucket and nothing in it" \
+        "it carries: ${APPLY_S3_DELETES} -- the teardown's actions belong in ${TEARDOWN_POLICY##*/}"
+fi
+
+TEARDOWN_ACTIONS="$(jq -r '[.Statement[].Action[]] | sort | join(" ")' "$TEARDOWN_POLICY")"
+if [[ "$TEARDOWN_ACTIONS" == "s3:DeleteObject s3:DeleteObjectVersion s3:ListBucketVersions" ]]; then
+    ok "the teardown policy carries the three actions, s3:DeleteObjectVersion included"
+else
+    bad "the teardown policy carries exactly the three actions" \
+        "it carries: ${TEARDOWN_ACTIONS}"
 fi
 
 if [[ "${P_actions:-0}" == "${P_unique:-1}" ]]; then
