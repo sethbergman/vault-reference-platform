@@ -9,7 +9,7 @@ services:
     # "groups" field. On anything older the key is silently ignored, the
     # ID token carries no groups claim, and Vault fails the login with
     # 'failed to fetch groups' — with nothing pointing at the version.
-    image: dexidp/dex:v2.45.1
+    image: dexidp/dex:v2.46.1
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
       - "5556:5556"
@@ -26,7 +26,7 @@ services:
   # here is a secret worth protecting; it is deliberately visible so the
   # rotation is observable.
   postgres:
-    image: postgres:16.4-alpine
+    image: postgres:18.6-alpine
     ports:
       - "5432:5432"
     environment:
@@ -49,7 +49,7 @@ services:
   # them, where the Postgres roles carry VALID UNTIL and the database
   # enforces the deadline itself. See docs/dynamic-secrets.md.
   mysql:
-    image: mysql:8.4
+    image: mysql:26.10
     ports:
       - "3306:3306"
     environment:
@@ -314,14 +314,14 @@ services:
   # stops running stops pushing, and the absence is what gets alerted on
   # — see docker/monitoring/rules/vault.yml.
   pushgateway:
-    image: prom/pushgateway:v1.9.0
+    image: prom/pushgateway:v1.11.5
     ports:
       - "9091:9091"
 
   # Probes the Vault listeners so certificate expiry is measured from
   # what is served, not from what is on disk.
   blackbox:
-    image: prom/blackbox-exporter:v0.25.0
+    image: prom/blackbox-exporter:v0.30.0
     command: ["--config.file=/etc/blackbox/blackbox.yml"]
     ports:
       - "9115:9115"
@@ -330,7 +330,7 @@ services:
       - ./tls/ca.crt:/etc/blackbox/vault-ca.crt:ro
 
   grafana:
-    image: grafana/grafana:11.2.0
+    image: grafana/grafana:13.4.0
     ports:
       - "3000:3000"
     environment:
