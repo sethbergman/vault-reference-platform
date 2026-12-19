@@ -425,17 +425,32 @@ else
             warn "could not resolve the signed-in identity's object id" \
                 "so its roles were not checked; this profile creates a role assignment, which needs Owner or User Access Administrator"
         else
+            AZ_CUSTOM_ROLE="$(sed -n 's/^ *"Name": *"\([^"]*\)",*$/\1/p' \
+                "${REPO_ROOT}/examples/policies/azure-terraform-apply.json" 2>/dev/null | head -1 || true)"
             AZ_ROLE_RC=0
             ROLES="$(az role assignment list --all --assignee-object-id "$AZ_OID" \
                 --query '[].roleDefinitionName' -o tsv 2>/dev/null)" || AZ_ROLE_RC=$?
             if [[ "$AZ_ROLE_RC" != "0" ]]; then
                 warn "could not read the signed-in identity's role assignments" \
                     "so whether it can create one was not checked; this profile needs Owner or User Access Administrator"
-            elif grep -qiE 'Owner|User Access Administrator' <<< "${ROLES:-}"; then
+            # Whole lines, not substrings. 'Owner' as a substring also
+            # matches Storage Blob Data Owner, a data-plane role that cannot
+            # create a role assignment at all, and passed this check.
+            #
+            # The custom role in examples/policies/azure-terraform-apply.json
+            # can, within the condition it is assigned with. Its name is
+            # read from the file rather than repeated here, so a rename
+            # there cannot leave this check failing the identity it was
+            # written for.
+            elif grep -qixE 'Owner|User Access Administrator' <<< "${ROLES:-}"; then
                 ok "the signed-in identity can create role assignments"
+            elif [[ -n "$AZ_CUSTOM_ROLE" ]] && grep -qixF "$AZ_CUSTOM_ROLE" <<< "${ROLES:-}"; then
+                ok "the signed-in identity holds ${AZ_CUSTOM_ROLE}"
+                info "        which creates the profile's two role assignments only if it was assigned with"
+                info "        examples/policies/azure-terraform-apply-condition.txt; this does not read the condition"
             else
                 bad "the signed-in identity has neither Owner nor User Access Administrator" \
-                    "this profile creates a role assignment; Contributor alone applies most of it and then fails"
+                    "this profile creates a role assignment; Contributor alone applies most of it and then fails. A narrower identity holds ${AZ_CUSTOM_ROLE:-the role in examples/policies/azure-terraform-apply.json} (docs/least-privilege.md)"
             fi
         fi
     fi

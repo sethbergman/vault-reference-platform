@@ -909,6 +909,33 @@ else
     bad "Owner passes"
 fi
 
+# The custom role in examples/policies/azure-terraform-apply.json is the
+# narrower identity this check exists to let through. Its name is read
+# from that file, so this pins the name as written rather than re-reading
+# it: a rename on one side only should fail here.
+reset_scenario
+export FAKE_AZ_ROLES="Vault Reference Terraform Apply"
+run_preflight --cloud azure
+if grep -q "holds Vault Reference Terraform Apply" <<< "$OUT" \
+    && ! grep -q "has neither Owner" <<< "$OUT"; then
+    ok "the custom apply role passes, and says the condition was not read"
+else
+    bad "the custom apply role passes, and says the condition was not read" \
+        "$(grep -i 'role' <<< "$OUT" || true)"
+fi
+
+# A substring match let any role with Owner in its name through. Storage
+# Blob Data Owner is the likeliest one to be held, and it is a data-plane
+# role that cannot create a role assignment at all.
+reset_scenario
+export FAKE_AZ_ROLES=$'Contributor\nStorage Blob Data Owner'
+run_preflight --cloud azure
+if grep -q "has neither Owner nor User Access Administrator" <<< "$OUT" && [[ "$RC" != "0" ]]; then
+    ok "a role merely named like Owner does not pass as Owner"
+else
+    bad "a role merely named like Owner does not pass as Owner" "exit ${RC}"
+fi
+
 # The three outcomes have to stay apart. Both of these are "not checked",
 # which is a warning; only a successful read returning neither role is a
 # failure. Collapsing them is what made the old check useless.

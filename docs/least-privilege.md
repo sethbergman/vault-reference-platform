@@ -10,6 +10,13 @@ That answer for AWS is
 in `examples/policies/`: 141 actions across nine services, enough to apply
 and destroy `terraform/aws` and to upgrade it the documented way.
 
+For Azure it is
+[`azure-terraform-apply.json`](../examples/policies/azure-terraform-apply.json),
+a custom role of 75 actions across seven resource-provider namespaces, and
+it stands on weaker ground: it was written from the resource types the
+profile declares, not read off an apply, and nothing has evaluated it. See
+[Azure](#azure-a-role-written-from-the-profile-not-read-off-an-apply).
+
 ## Use it
 
 Attach it to the role or user that runs Terraform:
@@ -203,13 +210,8 @@ keys. A green suite says the policy is not obviously short. It does not say
 AWS agrees, and the S3 statement in particular has never been evaluated by
 anything.
 
-**There is no Azure equivalent.** Azure expresses this as role assignments
-over scopes rather than as a list of actions, has no single call like
-`simulate-principal-policy`, and has no emulator here to derive against. Both
-Azure applies ran as Owner — which, as
-[`cloud-apply.md`](cloud-apply.md) records, is a control-plane role carrying
-no data-plane access at all, so even "Owner" is not the blanket it sounds
-like.
+**It is AWS only.** The Azure role is below, and it was not built this
+way.
 
 ## The order to do this in
 
@@ -221,3 +223,181 @@ like.
 
 Step 3 is the step that has never happened. Until it does, this file is a
 careful derivation against an emulator rather than a tested policy.
+
+## Azure: a role written from the profile, not read off an apply
+
+Both Azure applies ran as Owner, which, as [cloud-apply.md](cloud-apply.md)
+records, is a control-plane role carrying no data-plane access at all.
+[`azure-terraform-apply.json`](../examples/policies/azure-terraform-apply.json)
+is the narrower identity: a custom role naming 75 actions, no wildcard, no
+data actions. It is assigned at subscription scope with the condition in
+[`azure-terraform-apply-condition.txt`](../examples/policies/azure-terraform-apply-condition.txt),
+and it is not usable without it.
+
+**It is a weaker guarantee than the AWS file's, and should be read as
+one.** Azure has no emulator here to apply against and no call like
+`simulate-principal-policy`, so the AWS method is not available. The role
+was written from the resource types `terraform/azure` declares, the action
+for each checked against Microsoft's published operations list, and the
+calls the provider makes beyond each type's own create, read and delete
+read off terraform-provider-azurerm 3.117.1, the version the lock file
+pins. That shows the role names an action for everything the profile
+declares. It does not show Azure would authorize an apply with it.
+Nothing has.
+
+### Creating and assigning it
+
+As somebody who can create roles and assignments (Owner, or User Access
+Administrator for the assignment), once per subscription:
+
+```bash
+SUB="$(az account show --query id -o tsv)"
+sed "s/00000000-0000-0000-0000-000000000000/${SUB}/" \
+    examples/policies/azure-terraform-apply.json > /tmp/role.json
+az role definition create --role-definition @/tmp/role.json
+
+az role assignment create \
+    --assignee-object-id "<object id of the identity that applies>" \
+    --assignee-principal-type ServicePrincipal \
+    --role "Vault Reference Terraform Apply" \
+    --scope "/subscriptions/${SUB}" \
+    --condition "$(cat examples/policies/azure-terraform-apply-condition.txt)" \
+    --condition-version 2.0
+
+# The provider registers resource providers itself unless told not to,
+# and a narrow identity cannot. Register the seven the role uses once,
+# here, and apply with ARM_SKIP_PROVIDER_REGISTRATION=true.
+for ns in $(jq -r '.Actions[] | split("/")[0]' \
+        examples/policies/azure-terraform-apply.json | sort -u); do
+    az provider register --namespace "$ns"
+done
+```
+
+Then, as the narrow identity, with `ARM_SKIP_PROVIDER_REGISTRATION=true`
+exported, `./scripts/preflight-cloud.sh --cloud azure`. It accepts the role
+by name and says plainly that it cannot see the condition.
+
+The skip is not optional. azurerm 3.x registers a list of around seventy
+namespaces it considers required, most of which this profile never uses,
+and fails if any registration is refused. That is a provider default
+rather than a need of the profile, which is why the answer is to register
+the seven by hand rather than to put `register/action` in the role.
+
+### Why subscription scope, and the condition
+
+The profile creates its own resource group, so the role has to hold
+`resourceGroups/write` somewhere above it, and the subscription is the
+only such place. Everything else rides along at that scope.
+
+The profile also creates three role assignments: Reader and Storage Blob
+Data Contributor for the nodes' managed identity, and Storage Blob Data
+Contributor for whoever applies, without which it cannot create the
+snapshot container in an account that refuses keys. So the role needs
+`roleAssignments/write`, and on its own that action is Owner by another
+name: an identity that can create any assignment can assign itself Owner.
+The condition allows the write and the delete only for the two built-in
+role ids the profile actually assigns. The delete clause matters too: an
+identity that can create an assignment and not remove it fails every
+destroy.
+
+What the condition leaves, stated because it is real:
+
+- The identity can grant itself or anyone Storage Blob Data Contributor on
+  **any storage account in the subscription**, and Reader on anything. The
+  condition constrains which role, not which scope or which principal.
+  Constraining the principal is possible and was not done: the principal
+  is the nodes' managed identity, whose id does not exist until the apply
+  creates it.
+- `vaults/accessPolicies/write` at subscription scope lets it grant itself
+  key and secret permissions on **any Key Vault in the subscription that
+  uses access policies**. The profile needs it for its own vault, and
+  Azure has no condition that narrows it.
+
+A subscription holding nothing but this profile makes both moot. One
+shared with other workloads should read them as the cost.
+
+### Where each action came from
+
+| Kind | How many | Source | Standing |
+|---|---|---|---|
+| A type's own read, write, delete, and its sub-resources' | 54 | The type | Spelled as published; the obvious part |
+| Linked access: `subnets/join`, `backendAddressPools/join`, `probes/join`, `publicIPAddresses/join`, `natGateways/join`, `networkSecurityGroups/join`, `subnets/joinViaServiceEndpoint`, `userAssignedIdentities/assign` | 8 | ARM checks each on the resource referred to, not the one referring | Absent from the configuration as permissions, and the likeliest to be pruned as unused |
+| Polling: `locations/operations/read` and `operationResults/read` for Network, Compute and Key Vault | 4 | ARM's long-running operation pattern | Authorized like any other GET |
+| `resourcegroups/resources/read`, `locations/deletedVaults/read`, `roleDefinitions/read`, `subscriptions/providers/read`, `subscriptions/resources/read` | 5 | Read off provider source | Each a call the configuration does not show; the last is one of two reads for the provider's vault cache, kept because which one it lists was not confirmed |
+| `storageAccounts/queueServices/read` | 1 | Inference | See below |
+| `natGateways/read`, `/write`, `/delete` | 3 | The type | Not in Microsoft's published list at all |
+
+The queue read is the weakest line in the file. The provider's storage
+account refresh reads queue properties and static website settings on the
+**data** plane, through Entra because `storage_use_azuread` is set, and a
+refusal of either is an error rather than an absent setting. Both Azure
+applies made those reads as Owner, holding no data role beyond Blob Data
+Contributor, and both succeeded, so some action authorizes them. Which one
+is a guess. This is the same shape as the AWS file's S3 statement:
+`aws_s3_bucket` asks about every feature a bucket might have, and the
+refresh is where both files are likeliest to be short.
+
+`storageAccounts/listkeys/action` is left out on purpose. The refresh calls
+it and tolerates a 403, and at subscription scope it would hand over the
+keys of every storage account in the subscription.
+
+The NAT gateway's three are what ARM checks, and Microsoft's generated
+reference lists `natGateways/join/action` and nothing else for the type.
+The check carries them as known omissions, and fails if the reference ever
+lists them, so the exception cannot outlive its reason.
+
+### What keeps the role covering the profile
+
+[`tests/preflight-static`](../tests/preflight-static/run-tests.sh), on
+every PR, through
+[`check_azure_role.py`](../tests/preflight-static/check_azure_role.py).
+That file holds a table from every `azurerm_` resource and data type to
+the actions it needs, with the reason for each one that is not obvious,
+and the suite fails if:
+
+- the profile declares a type with no entry, which is what a new resource
+  looks like, or the table has an entry for a type the profile dropped;
+- the role grants an action the table does not account for, or lacks one
+  it does;
+- an action is not spelled exactly as Microsoft publishes it, case
+  included (Azure would not mind; every comparison here would);
+- the condition allows a different set of roles from the ones the profile
+  assigns by name, in either clause.
+
+Five cases break a copy of the repository and require the matching
+failure: a private endpoint added to the profile, the scale set's
+`userAssignedIdentities/assign/action` removed, a published name
+re-cased, a role assigned that the condition does not know, and Owner
+added to the condition's delete clause alone.
+
+The published list is vendored as
+[`azure-operations.txt`](../tests/preflight-static/azure-operations.txt),
+extracted from the permission tables of the azure-docs repository for the
+seven namespaces, so the check needs no network and does not move when
+Microsoft's does. Refresh it by the same extraction when a namespace is
+added; the check fails if the role names a namespace the file holds nothing
+for.
+
+### What it does not cover
+
+- **The state backend.** The backend reaches the state through Entra,
+  with `use_azuread_auth`, which needs Storage Blob Data Contributor on
+  the state account. The bootstrap grants that to whoever ran it; a
+  different identity needs it granted by somebody who can, at the state
+  account rather than the subscription. Nothing in this role reaches the
+  state, deliberately, for the reason the AWS state statement is separate.
+- **The other Azure modules.** `terraform/azure/bootstrap` and
+  `terraform/azure/audit-anchors` are applied once, by an administrator,
+  and the second creates a role definition of its own.
+- **The firewalls.** The Key Vault and the snapshot account refuse every
+  address but the node subnet and `operator_ip_ranges`. The role says who;
+  the address the narrow identity applies from still has to be listed.
+- **Storage's long-running operations.** Network, Compute and Key Vault
+  operations are polled under each namespace's own `locations/` path, and
+  the role names those. Nothing mapped how a storage account's create is
+  polled, so if the first apply is refused there, that is the first place
+  to look.
+
+**No Azure subscription has seen it.** The fourth observation in the
+roadmap's plan to v1.0 is an apply and destroy of `terraform/azure` by an
+identity holding only this role, and that is still a session away.
