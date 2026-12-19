@@ -107,7 +107,7 @@ to configured:
 |---|---|---|
 | `terraform/aws` applied and destroyed by an identity holding only `examples/policies/aws-terraform-apply.json` and a state statement derived the same way | Items 1 and 4, and the S3 statement, which nothing has evaluated | An AWS session |
 | `migrate-to-vault-pki.sh --node-exec` across a live Azure cluster | The first half of item 2 | An Azure session |
-| `terraform/azure` applied by a role assignment narrower than Owner | The second half of item 2 | A role definition that does not exist yet, then an Azure session |
+| `terraform/azure` applied by a role assignment narrower than Owner | The second half of item 2 | An Azure session holding `examples/policies/azure-terraform-apply.json`, which exists and has never been evaluated |
 | The audit collector on a host that is not a Vault node, with the chain and anchors intact after a Vault node is lost | Item 3 | Terraform for the host, then a cloud session |
 | An instance refresh started the documented way, by bumping `vault_version`, as the narrow identity | The one line item 9 of the checklist left open, and the three instance-refresh actions nothing has evaluated | The AWS session above |
 
@@ -160,6 +160,24 @@ does not.
   the delete before it deleted anything. This is a shim-tier result;
   nothing has seen AWS refuse the listing, which is item N6's job. Until
   #137 merges, this entry is a claim about a branch.
+- **An Azure role definition**, on 2026-12-19, carried one fortnight.
+  [`azure-terraform-apply.json`](../examples/policies/azure-terraform-apply.json)
+  is a custom role of 75 actions across seven namespaces, assigned at
+  subscription scope with a condition that lets its
+  `roleAssignments/write` and `/delete` touch only the two built-in roles
+  the profile assigns, without which the action is Owner by another name.
+  `tests/preflight-static` maps every `azurerm_` type the profile declares
+  to the actions it needs and fails on a type with no entry, an action the
+  role lacks or does not need, a spelling Microsoft does not publish, or a
+  condition allowing a different set of roles, with five break-it cases
+  watched to fail. Stronger than a namespace check, still weaker than the
+  AWS file's: nothing has evaluated it against Azure. Writing it found two
+  things a session would have met first: the provider registers some
+  seventy namespaces unless `ARM_SKIP_PROVIDER_REGISTRATION` is set,
+  which a narrow identity cannot, and the pre-flight's role check matched
+  `Owner` as a substring, so Storage Blob Data Owner passed it. See
+  [least-privilege.md](least-privilege.md#azure-a-role-written-from-the-profile-not-read-off-an-apply).
+  Until the pull request merges, this entry is a claim about a branch.
 
 ### To 2026-12-26
 
@@ -176,20 +194,8 @@ does not.
   of three: `s3:DeleteObjectVersion` it never checks, so that one waits
   for item N6. See
   [least-privilege.md](least-privilege.md#the-teardown-which-is-a-policy-of-its-own).
-  Until the pull request merges, this entry is a claim about a branch.
-- **An Azure role definition.** Carried from the last fortnight: the
-  teardown went first, as the plan said it should, and one item pull
-  request per revision left no room. Azure has no emulator here to
-  derive against and no `simulate-principal-policy`, so the honest
-  version is a custom role written from the resource types
-  `terraform/azure` declares, plus the data-plane roles the Key Vault and
-  the two storage accounts need — stated, because Owner is a
-  control-plane role that reaches neither. What keeps it from rotting is
-  a static check in the `preflight-static` family: every `azurerm_`
-  resource type in the profile maps to a provider namespace the role
-  names, so a new resource fails the test rather than the apply. That is
-  a weaker guarantee than the AWS file's, and the file should say so in
-  the same words. Next revision's item pull request.
+- **An Azure role definition.** Landed; see the entry above. What is
+  left of it is the Azure session's to settle.
 - **The Azure session's checklist**: the PKI migration with
   `--node-exec`, the role above, and the storage account's
   encryption-key fight, which is still being settled by hand. Carried
