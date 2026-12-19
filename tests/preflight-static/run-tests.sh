@@ -606,6 +606,119 @@ if [[ "$INV_RC" != "0" && "$INV_OUT" != *"BAD "* ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+printf '\n=== The Azure role covers every resource type the profile declares ===\n'
+# ---------------------------------------------------------------------------
+# examples/policies/azure-terraform-apply.json is the Azure counterpart of
+# the AWS apply policy, and it is held to a weaker standard: there is no
+# emulator to apply it against, so nothing here shows Azure would accept
+# an apply made with it. What this shows is that it has not rotted -- every
+# azurerm type in terraform/azure has an entry naming what it needs, the
+# role grants exactly those actions, each is spelled as Microsoft
+# publishes it, and the condition on its assignment allows exactly the
+# built-in roles the profile assigns. A resource added to the profile
+# without a matching entry fails here rather than partway through an
+# apply made by the identity that cannot create it.
+run_role_check() {
+    ROLE_OUT="$(python3 "${SCRIPT_DIR}/check_azure_role.py" "$1" 2>&1)"
+    ROLE_RC=$?
+}
+
+run_role_check "$REPO_ROOT"
+while IFS= read -r line; do
+    case "$line" in
+        "OK "*)  ok "${line#OK }" ;;
+        "BAD "*) bad "${line#BAD }" ;;
+        *)       [[ -z "$line" ]] || bad "unreadable role-check output" "$line" ;;
+    esac
+done <<< "$ROLE_OUT"
+if [[ "$ROLE_RC" != "0" && "$ROLE_OUT" != *"BAD "* ]]; then
+    bad "the role checker exited ${ROLE_RC} without reporting a finding" \
+        "$(tail -3 <<< "$ROLE_OUT")"
+fi
+
+# The check above passing is equally consistent with it checking nothing,
+# so each case below breaks a copy of the repository in a way the
+# assertions do not name, and requires a failure that names the cause.
+role_fixture() {
+    local d="${WORK}/role-$1"
+    mkdir -p "${d}/terraform/azure" "${d}/examples/policies"
+    cp "${REPO_ROOT}"/terraform/azure/*.tf "${d}/terraform/azure/"
+    cp "${REPO_ROOT}"/examples/policies/azure-terraform-apply.json \
+       "${REPO_ROOT}"/examples/policies/azure-terraform-apply-condition.txt \
+       "${d}/examples/policies/"
+    printf '%s' "$d"
+}
+
+expect_role_failure() {  # <case> <pattern the failure must name> <fixture>
+    run_role_check "$3"
+    if [[ "$ROLE_RC" != "0" ]] && grep -q "^BAD .*$2" <<< "$ROLE_OUT"; then
+        ok "$1"
+    else
+        bad "$1" "exit ${ROLE_RC}; wanted a BAD line naming: $2"
+    fi
+}
+
+# A resource type the table has never heard of. The private endpoint is the
+# next one somebody adds to this profile: the Key Vault firewall is the
+# usual reason.
+D="$(role_fixture new-type)"
+cat >> "${D}/terraform/azure/main.tf" <<'TF'
+
+resource "azurerm_private_endpoint" "kv" {
+  name                = "kv"
+  location            = azurerm_resource_group.vault.location
+  resource_group_name = azurerm_resource_group.vault.name
+  subnet_id           = azurerm_subnet.vault.id
+}
+TF
+expect_role_failure "a resource type added to the profile without an entry fails" \
+    "azurerm_private_endpoint is in terraform/azure and has no entry" "$D"
+
+# A linked-access action rather than a create: the scale set's use of its
+# managed identity is the kind of permission nobody reads off the
+# configuration, so it is the kind somebody prunes as unused.
+D="$(role_fixture missing-action)"
+python3 - "${D}/examples/policies/azure-terraform-apply.json" <<'PY'
+import json, sys
+p = sys.argv[1]; r = json.load(open(p))
+r["Actions"].remove("Microsoft.ManagedIdentity/userAssignedIdentities/assign/action")
+json.dump(r, open(p, "w"), indent=2)
+PY
+expect_role_failure "an action removed from the role fails, naming the type that needs it" \
+    "lacks Microsoft.ManagedIdentity/userAssignedIdentities/assign/action, which azurerm_linux_virtual_machine_scale_set" "$D"
+
+# Azure would accept this spelling. The comparison would not, and neither
+# would anyone grepping for the published one.
+D="$(role_fixture case)"
+sed -i 's#"Microsoft.Network/publicIPAddresses/read"#"Microsoft.Network/publicIpAddresses/read"#' \
+    "${D}/examples/policies/azure-terraform-apply.json"
+expect_role_failure "an action spelled other than as published fails" \
+    "published as Microsoft.Network/publicIPAddresses/read" "$D"
+
+# The profile starts assigning a role the condition does not allow: the
+# narrow identity would be refused that assignment at apply time.
+D="$(role_fixture new-role)"
+sed -i 's#role_definition_name = "Reader"#role_definition_name = "Storage Blob Data Reader"#' \
+    "${D}/terraform/azure/compute.tf"
+expect_role_failure "a role the profile assigns that the condition does not know fails" \
+    "Storage Blob Data Reader" "$D"
+
+# And the reverse, which is the dangerous one: the condition allowing a
+# role nothing assigns. Owner, by id, in the delete clause only, so the
+# write clause still matches and a check reading one clause passes.
+D="$(role_fixture wider-condition)"
+python3 - "${D}/examples/policies/azure-terraform-apply-condition.txt" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+head, sep, tail = t.partition("@Resource[")
+tail = tail.replace("ba92f5b4-2d11-453d-a403-e96b0029c9fe}",
+                    "ba92f5b4-2d11-453d-a403-e96b0029c9fe, 8e3af657-a8ff-443c-a75c-2fe8c4bcb635}", 1)
+open(p, "w").write(head + sep + tail)
+PY
+expect_role_failure "a condition allowing a role the profile never assigns fails" \
+    "delete clause allows 8e3af657-a8ff-443c-a75c-2fe8c4bcb635" "$D"
+
+# ---------------------------------------------------------------------------
 printf '\n=== Results ===\n'
 # ---------------------------------------------------------------------------
 printf 'passed: %d\nfailed: %d\n' "$PASS" "$FAIL"

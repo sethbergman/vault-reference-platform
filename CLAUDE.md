@@ -180,6 +180,15 @@ sufficient against the emulator and unproven against AWS — the S3
 statement has never been evaluated by anything, because moto names S3
 actions from botocore operation names rather than IAM ones. See `docs/least-privilege.md`.
 
+Azure's counterpart, `examples/policies/azure-terraform-apply.json`, is
+written rather than derived: a custom role mapped by hand from the
+resource types `terraform/azure` declares, assigned with a condition
+(`azure-terraform-apply-condition.txt`) that keeps `roleAssignments/write`
+from being Owner by another name. `tests/preflight-static` fails if the
+profile gains a type with no entry in `check_azure_role.py`, so **adding
+an `azurerm_` resource means adding its actions there and to the role**.
+That keeps it covering the profile; nothing has shown Azure accepts it.
+
 **The Azure apply found nineteen defects, and the profile could not have
 applied as written** — not on that subscription, not on any. None was
 reachable by `terraform test` against mocked providers or by the emulated
