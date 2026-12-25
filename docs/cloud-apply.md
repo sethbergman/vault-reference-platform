@@ -1352,7 +1352,7 @@ terraform -chdir=terraform/azure/bootstrap output -raw backend_config \
 
 terraform -chdir=terraform/azure init -backend-config=backend.hcl
 terraform -chdir=terraform/azure apply \
-    -var "ssh_public_key=$(cat ~/.ssh/id_ed25519.pub)"
+    -var "ssh_public_key=$(cat ~/.ssh/id_rsa.pub)"
 
 # Writes group_vars, including the Bastion's name and resource group --
 # which is what the inventory's ProxyCommand reads. Without this step
@@ -1363,7 +1363,7 @@ terraform -chdir=terraform/azure apply \
 # public address and 22 is open from the Bastion subnet alone. Needs
 # `az login` in this shell, not just Terraform credentials.
 cd ansible && ansible-playbook -i inventory/azure_rm.yml \
-    --private-key ~/.ssh/id_ed25519 playbooks/site.yml
+    --private-key ~/.ssh/id_rsa playbooks/site.yml
 cd ..
 
 # So an instance the scale set creates later signs its own certificate at
