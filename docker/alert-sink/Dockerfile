@@ -1,7 +1,7 @@
 # Records Alertmanager webhook deliveries so tests can assert which
 # receiver an alert was routed to. See sink.py for why that needs a
 # receiving end at all.
-FROM python:3.12-alpine
+FROM python:3.15-alpine
 
 COPY sink.py /usr/local/bin/sink.py
 RUN chmod +x /usr/local/bin/sink.py
