@@ -765,6 +765,278 @@ table the first row moves to observed only for what was watched. A
 refusal fixed by adding an action is a finding, not a failure of the
 session: it is the file gaining what only AWS could tell it.
 
+## The second Azure session, as a narrower role
+
+Written on 2026-12-25, before the session rather than after it, in the
+shape of the AWS one above. Both Azure sessions ran as Owner. This one
+changes the identity and finishes the checklist: `terraform/azure`
+applied and destroyed by a service principal holding only
+[`azure-terraform-apply.json`](../examples/policies/azure-terraform-apply.json)
+under its condition, and the PKI half of item 8, which no Azure cluster
+has run. The [roadmap](roadmap.md#the-plan-to-v10) schedules it for the
+fortnight to 2027-01-09.
+
+It settles two rows of the plan's table if everything it watches holds:
+the migration across a live Azure cluster, and the apply by a role
+narrower than Owner. It also asks one question the first sessions left
+open, whether the storage account's encryption key stays where the
+profile put it.
+
+**Which identity does what.** Only Terraform runs as the service
+principal: `init`, `plan`, `apply`, `destroy`, and the `terraform output`
+that `terraform-to-ansible.sh` reads. Creating the role, `az login` for
+the Bastion tunnels and the inventory, the operational scripts and the
+`vault` commands stay with the administrator. The same reason as AWS: a
+refusal in the wrong shell reads as a policy gap.
+
+The Key Vault soft-deleted on 2026-09-28 purges on 2026-12-27. A session
+after that date does not meet it; one before it still gets a fresh name,
+because the suffix is random, and it still counts against the
+subscription.
+
+### Z1. The role and the principal, made by an administrator
+
+Create the role and assign it with its condition as
+[least-privilege.md](least-privilege.md#creating-and-assigning-it) gives
+it, registering the seven namespaces in the same step. Then the
+principal, and the two grants the role deliberately does not carry:
+
+```bash
+SUB="$(az account show --query id -o tsv)"
+# Current az creates no role assignment unless --role is given; check
+# with the list below rather than trusting the version you have.
+SP_JSON="$(az ad sp create-for-rbac --name vault-reference-terraform \
+    -o json)"
+SP_APP_ID="$(jq -r .appId <<< "$SP_JSON")"
+SP_OID="$(az ad sp show --id "$SP_APP_ID" --query id -o tsv)"
+# The secret is printed once. Keep it out of shell history and out of
+# any file in the repository; Z2 reads it from the terminal.
+jq -r .password <<< "$SP_JSON"; unset SP_JSON
+
+# The state lives in an account that refuses keys, so the backend reads
+# it through Entra, and that is a data-plane role at the account. The
+# apply role reaches nothing in the state account on purpose.
+STATE_SA="$(terraform -chdir=terraform/azure/bootstrap output -raw \
+    state_storage_account)"
+STATE_RG="$(terraform -chdir=terraform/azure/bootstrap output -raw \
+    state_resource_group)"
+az role assignment create --assignee-object-id "$SP_OID" \
+    --assignee-principal-type ServicePrincipal \
+    --role "Storage Blob Data Contributor" \
+    --scope "$(az storage account show -n "$STATE_SA" -g "$STATE_RG" \
+        --query id -o tsv)"
+```
+
+Use `$SP_OID` as the assignee in the role assignment from
+least-privilege.md. Record that the principal holds exactly two
+assignments, `az role assignment list --assignee "$SP_OID" --all -o
+table`, before going on.
+
+**The firewall half.** The role says who; the Key Vault and the snapshot
+account still say from where. Put the address the principal applies from
+in `operator_ip_ranges`. The first apply's three firewall failures were
+all this half.
+
+### Z2. The pre-flight, as the principal
+
+In the shell that runs Terraform, and only there:
+
+```bash
+read -rs ARM_CLIENT_SECRET; export ARM_CLIENT_SECRET
+export ARM_CLIENT_ID=<SP_APP_ID> ARM_TENANT_ID=<tenant> \
+    ARM_SUBSCRIPTION_ID=<SUB> ARM_SKIP_PROVIDER_REGISTRATION=true
+# RSA: Azure refuses every other key type on a Linux scale set, and the
+# pre-flight reads the key from here.
+export TF_VAR_ssh_public_key="$(cat ~/.ssh/id_rsa.pub)"
+az login --service-principal -u "$ARM_CLIENT_ID" \
+    -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID"
+./scripts/preflight-cloud.sh --cloud azure
+```
+
+The `az login` is for the pre-flight, which reads the signed-in identity
+through the CLI; Terraform reads the `ARM_` variables.
+
+**Expect:** `the signed-in identity holds Vault Reference Terraform
+Apply`, followed by the line saying the condition was not read. Neither
+Owner nor User Access Administrator should appear. If it says Owner, the
+shell is the administrator's.
+
+**What it does not say:** whether any of the 75 actions is enough. Azure
+has no simulation call; Z3 is the only evaluation the role gets.
+
+### Z3. Init and apply, as the principal
+
+```bash
+terraform -chdir=terraform/azure init -backend-config=backend.hcl
+terraform -chdir=terraform/azure apply
+```
+
+**Expect a refusal, probably in storage.** The role was written from the
+profile and the provider's source, not read off an apply. The weakest
+lines, in the order the apply would meet them: how a storage account's
+create is polled, which nothing mapped; `storageAccounts/queueServices/read`
+during the account's refresh, which is an inference; and the NAT
+gateway's three, which Microsoft's list does not publish. Each refusal
+names an action and a scope: record both and the resource being created,
+add the action to the role and to `check_azure_role.py`'s table in one
+change, `az role definition update`, and apply again. A refusal costs a
+re-apply, not a rebuild.
+
+**Failure that is not the role:** `AuthorizationFailure` or
+`ForbiddenByFirewall` is the firewall half (Z1). `AuthorizationPermissionMismatch`
+on the state blob is the state account's data role, not the apply role.
+A refusal on `Microsoft.*/register/action` means the skip variable is not
+exported in this shell.
+
+**Failure that is the condition:** a refusal on `roleAssignments/write`
+for one of the profile's three assignments. The condition admits Reader
+and Storage Blob Data Contributor by role id; record the id the request
+carried.
+
+Then the rest of [the apply sequence](#azure), the Ansible run and
+`publish-bootstrap-ca.sh` as the administrator, **including the step for
+items 6, 7 and 8**.
+
+### Z4. The encryption key stays where the profile put it
+
+*Claimed by:* `ignore_changes = [customer_managed_key]` in
+`terraform/azure/storage.tf`
+*Never verified:* that it ends the alternation the first apply found
+
+```bash
+terraform -chdir=terraform/azure plan -detailed-exitcode; echo "exit $?"
+SA="$(terraform -chdir=terraform/azure output -raw \
+    vault_snapshot_storage_account)"
+az storage account show -n "$SA" \
+    --query '{source: encryption.keySource, key: encryption.keyVaultProperties.keyName}'
+```
+
+Run the pair twice, once straight after Z3 and once after an `apply`
+that changes nothing.
+
+**Expect:** exit 0 both times, and `Microsoft.Keyvault` with the
+auto-unseal key's name both times. That is the observation the first
+session could not make, because the fix was written during it.
+
+**Failure looks like:** `1 to change` removing a `customer_managed_key`
+block, or `keySource` reading `Microsoft.Storage` after the second
+apply. Either means the account changed encryption keys while snapshots
+kept arriving, which is the failure this item exists for. Do not apply
+it away; record the plan.
+
+### Z5. The PKI migration, across the Azure cluster
+
+The node names are whatever the inventory calls them, and each needs a
+port of its own through the Bastion, because every gate in the driver
+runs from where you launch it:
+
+```bash
+cd ansible && ansible-inventory -i inventory/azure_rm.yml --list \
+    | jq -r '._meta.hostvars | to_entries[]
+        | "\(.key) \(.value.ansible_host)"'
+cd ..
+# One per node, each left running in a terminal of its own.
+az network bastion tunnel --name <bastion> --resource-group <rg> \
+    --target-resource-id <ansible_host of node 1> \
+    --resource-port 8200 --port 18201
+```
+
+All of Z5 runs in the administrator's shell: every connection goes
+through the Bastion, which needs that shell's `az login`.
+
+The role has to be on the nodes first: `vault_pki_enabled=true` in the
+playbook run, or the first node reports a missing file. Pass
+`vault_pki_alt_names=localhost,{{ vault_pki_cluster_servername }}` with
+it, as the fourth AWS apply did: the default asks for the bare node name,
+which the role refuses, and the renewal below would fail on it. Re-run
+`terraform-to-ansible.sh --cloud azure --force` before the playbook and
+check the generated file has `vault_pki_extra_ip_sans` holding the load
+balancer's address; a file generated before 2026-12-25 does not.
+
+```bash
+./scripts/bootstrap-pki.sh     # once, before any of this
+NODES=<name1>=127.0.0.1:18201,<name2>=127.0.0.1:18202,<name3>=127.0.0.1:18203
+EXEC="./scripts/pki-node-exec.sh"
+EXEC="$EXEC --inventory ansible/inventory/azure_rm.yml"
+EXEC="$EXEC --private-key ~/.ssh/id_rsa"
+EXEC="$EXEC --node {node} --"
+./scripts/migrate-to-vault-pki.sh \
+    --nodes "$NODES" --node-exec "$EXEC" --dry-run
+```
+
+**Expect the dry run to refuse a name, with nothing changed.** It
+test-issues every node's carried set before planning anything. The
+bootstrap leaf carries the VM name as a DNS SAN, which the role does not
+cover and nothing on a cloud profile verifies: drop it with one
+`--drop-san <name>` per node. **If the refusal names the common name
+instead**, stop the item there and record it. A uniform scale set names
+its instances `<scale set>_<n>`, the driver asks for `<name>.vault.internal`,
+and Vault's roles refuse an underscore in a hostname by default. Nothing
+here has seen what the inventory calls these nodes or what Vault says
+about it, and widening the role mid-session is not the fix.
+
+Then drop `--dry-run`. **Expect** the issuer to change on every node to
+the Vault PKI CA, three voters throughout, and each node's served SANs to
+include the load balancer's address:
+
+```bash
+echo | openssl s_client -connect 127.0.0.1:18201 2>/dev/null \
+    | openssl x509 -noout -issuer -ext subjectAltName
+```
+
+**Then one renewal, because migrating is not renewing.** The timer renews
+inside the last day of a 72-hour leaf, so a session will not see it on
+its own. On one node:
+
+```bash
+./scripts/pki-node-exec.sh --inventory ansible/inventory/azure_rm.yml \
+    --private-key ~/.ssh/id_rsa --node <name1> -- \
+    systemctl cat vault-cert-renew.service
+```
+
+Check the `--ip-sans` line carries the load balancer's address, then run
+the playbook again with `vault_pki_renew_within_days=3` so the next
+start renews, start the unit the same way, and repeat the `s_client`
+check. **Expect** a new serial with the address still in it. Put the
+default back afterwards.
+
+**Not observed by this:** a client verifying through the load balancer.
+A node dialling its own internal load balancer's frontend fails whenever
+the flow is sent back to itself, which Azure does not support, so a check
+from a node is not a test; and the operator reaches the nodes only
+through the Bastion. The SAN on the wire is the
+observation; record it as that.
+
+### Z6. Teardown, as the principal
+
+```bash
+./scripts/teardown-cloud.sh --cloud azure
+```
+
+**Expect** the destroy to finish, including the three role assignments,
+which is the condition's delete clause being evaluated for the first
+time, and the Key Vault soft-deleted rather than gone. An assignment the
+principal can create and not remove fails here, after everything else.
+
+**Failure looks like:** `CannotRemoveRuleUsedByProbeUsedByVMSS`, which
+the script handles by destroying the scale set first; seeing it means
+that step did not run. A refusal on any `delete` action is the role being
+short and is recorded like Z3's.
+
+Then sweep the subscription rather than reading the resource group, as
+[Tearing down](#tearing-down) says, and remove the principal's secret:
+`az ad sp credential reset` with no output kept, or delete the principal
+if no further session is planned.
+
+### Recording the Azure session
+
+A record in the shape of the Azure one above. In the roadmap's table the
+two Azure rows move to observed only for what was watched: the role row
+when Z3 and Z6 completed as the principal, the PKI row when Z5's swap
+held three voters. A refusal fixed by adding an action is a finding, not
+a failure of the session. A refusal of the common name at Z5 leaves the
+PKI row open and is the next fortnight's work.
+
 ---
 
 ## Before you apply
