@@ -247,6 +247,49 @@ assert_not_contains "no tag_name in azure auto_join"  "$AZURE_HCL" "tag_name="
 assert_not_contains "no tag_value in azure auto_join" "$AZURE_HCL" "tag_value="
 
 # ---------------------------------------------------------------------------
+printf '\n=== The renewal timer keeps the load balancer in the certificate ===\n'
+# ---------------------------------------------------------------------------
+# Azure's load balancer is reached by address -- the fixture's vault_addr
+# is https://10.20.0.100:8200 -- so a client through it verifies an IP SAN.
+# The leaf a node signs at boot carries it, and migrate-to-vault-pki.sh
+# carries whatever is served when it swaps; the renewal timer used to
+# issue "<node ip>,127.0.0.1" and nothing else, so the first renewal after
+# a migration dropped the address. No error anywhere: every node healthy,
+# only clients arriving through the load balancer refused.
+#
+# Pinned whole, from the unit rendered with the vars the handoff just
+# wrote, so a rename on either side of the seam fails here.
+AZ_LB_SANS="$(python3 -c 'import sys, yaml; print(",".join(yaml.safe_load(open(sys.argv[1])).get("vault_pki_extra_ip_sans") or []))' "$AZURE_VARS" 2>&1)"
+assert_eq "azure: the handoff hands the load balancer's address to vault_pki" \
+    "$AZ_LB_SANS" "10.20.0.100"
+
+renew_ip_sans() {
+    python3 "$RENDER" --template vault_pki/vault-cert-renew.service.j2 "$1" 2>&1 \
+        | sed -n 's/^ *--ip-sans \([^ ]*\) .*$/\1/p'
+}
+assert_eq "azure: the renewal unit's IP SANs are node, loopback and load balancer" \
+    "$(renew_ip_sans "$AZURE_VARS")" "10.0.1.10,127.0.0.1,10.20.0.100"
+# AWS's load balancer is a name AWS generates, not an address, so nothing
+# is added -- and the empty default must not leave a trailing comma, which
+# issue-node-cert.sh would pass to Vault as an empty IP SAN.
+assert_eq "aws: the renewal unit's IP SANs are node and loopback" \
+    "$(renew_ip_sans "$AWS_VARS")" "10.0.1.10,127.0.0.1"
+
+# A vault_addr naming a host rather than an address would be issued as an
+# IP SAN and refused by Vault at renewal time, nightly. Refused here.
+jq '.vault_addr.value = "https://vault.example.com:8200"' \
+    "${FIXTURES}/azure-outputs.json" > "${WORK}/azure-named-lb.json"
+assert_fails "azure: a load balancer named rather than addressed is refused" \
+    "does not name the load balancer by IPv4 address" \
+    "$HANDOFF" --cloud azure --state-json "${WORK}/azure-named-lb.json" \
+    --output "${WORK}/azure-named-lb.yml"
+if [[ ! -e "${WORK}/azure-named-lb.yml" ]]; then
+    ok "azure: and nothing is written"
+else
+    bad "azure: and nothing is written" "a refused run left ${WORK}/azure-named-lb.yml behind"
+fi
+
+# ---------------------------------------------------------------------------
 printf '\n=== The same guard, on what cloud-init writes ===\n'
 # ---------------------------------------------------------------------------
 # The Ansible path and the cloud-init path configure the same thing two

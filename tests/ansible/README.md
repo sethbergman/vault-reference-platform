@@ -93,6 +93,27 @@ removing `tls_client_ca_file`. Each turned exactly one assertion red.
 Restore the file afterwards; a mutation left in the working tree is
 indistinguishable from a real regression.
 
+### The renewal timer's IP SANs
+
+`render-config.py --template vault_pki/vault-cert-renew.service.j2`
+renders the `vault_pki` role's renewal unit the same way, with the vault
+role's defaults, then that role's, then the generated group_vars. The
+assertions pin the whole `--ip-sans` value for both profiles: on Azure the
+node, loopback and the load balancer's address the handoff read off
+`vault_addr`; on AWS the node and loopback, with no trailing comma. A
+`vault_addr` naming a host instead of an address is refused, with
+nothing written.
+
+Five mutations, each watched to fail:
+
+| Mutation | What goes red |
+|---|---|
+| The unit's `--ip-sans` back to `<node ip>,127.0.0.1` | the Azure renewal assertion |
+| The handoff emits `vault_pki_ip_sans` instead | the Azure handoff and renewal assertions |
+| The unit appends `vault_pki_extra_ip_sans[:0]` | the Azure renewal assertion |
+| The default becomes `""` rather than `[]` | the AWS renewal assertion |
+| The handoff checks only that an address is non-empty | the refusal and nothing-written assertions |
+
 ### The inventory's compose block
 
 `eval-compose.py` renders `ansible/inventory/aws_ec2.yml`'s `compose` values
