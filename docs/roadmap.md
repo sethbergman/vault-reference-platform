@@ -85,7 +85,7 @@ snapshot, PKI and renewal paths are genuinely exercised.
 
 ## The plan to v1.0
 
-Revised 2026-12-11, and revisited every two weeks until v1.0 is cut.
+Revised 2026-12-25, and revisited every two weeks until v1.0 is cut.
 The section above says what is proven; this one says what is done about
 the rest, in what order, and which of it costs money.
 
@@ -106,8 +106,8 @@ to configured:
 | Observation | Settles | Needs |
 |---|---|---|
 | `terraform/aws` applied and destroyed by an identity holding only `examples/policies/aws-terraform-apply.json` and a state statement derived the same way | Items 1 and 4, and the S3 statement, which nothing has evaluated | An AWS session |
-| `migrate-to-vault-pki.sh --node-exec` across a live Azure cluster | The first half of item 2 | An Azure session |
-| `terraform/azure` applied by a role assignment narrower than Owner | The second half of item 2 | An Azure session holding `examples/policies/azure-terraform-apply.json`, which exists and has never been evaluated |
+| `migrate-to-vault-pki.sh --node-exec` across a live Azure cluster | The first half of item 2 | An Azure session; the checklist is [written](cloud-apply.md#the-second-azure-session-as-a-narrower-role), as Z5 |
+| `terraform/azure` applied by a role assignment narrower than Owner | The second half of item 2 | An Azure session holding `examples/policies/azure-terraform-apply.json`, which exists and has never been evaluated; Z1 to Z3 and Z6 of the same checklist |
 | The audit collector on a host that is not a Vault node, with the chain and anchors intact after a Vault node is lost | Item 3 | Terraform for the host, then a cloud session |
 | An instance refresh started the documented way, by bumping `vault_version`, as the narrow identity | The one line item 9 of the checklist left open, and the three instance-refresh actions nothing has evaluated | The AWS session above |
 
@@ -136,7 +136,12 @@ does not.
   fortnight later than planned:
   [in cloud-apply.md](cloud-apply.md#the-fifth-aws-session-as-a-narrower-identity),
   as items N1 to N6. Writing it is what found the next two entries, which
-  is the argument for writing it before the session.
+  is the argument for writing it before the session. On 2026-12-23 (#149)
+  N1 gained what it had left out: the role itself, a trust policy
+  admitting only the administrator by `aws:PrincipalArn`, and a CLI
+  profile that keeps the role's shell apart from the administrator's. It
+  also records, as something the session will see rather than something
+  fixed, that a chained role session is capped at one hour.
 - **The version bump, as the narrow identity**, on 2026-12-05 (#135).
   The policy was read off an apply and a destroy, and the documented
   upgrade is neither: the emulator refused the bump at
@@ -148,19 +153,30 @@ does not.
   provider source, because moto does not implement instance refresh; the
   suite can only pin that they are in the file. See
   [least-privilege.md](least-privilege.md#the-upgrade-which-is-neither-an-apply-nor-a-destroy).
-- **The teardown, as the narrow identity: the script half**, in #137,
-  opened beside this revision. `teardown-cloud.sh` read a refused
+- **The teardown, as the narrow identity: the script half**, on
+  2026-12-16 (#137). `teardown-cloud.sh` read a refused
   `list-object-versions` as an empty bucket and went on to a destroy that
   would stop on `BucketNotEmpty` partway; a delete refused key by key,
   which S3 answers with 200 and an `Errors` list, would have looped
   forever. Both now stop the run before `terraform destroy`, print the
   refusal and name the missing actions, and `tests/cloud-preflight` fails
-  if either goes back, with four mutations watched to fail. Its `aws`
-  shim had modelled neither: a listing advanced a page whether or not
-  the delete before it deleted anything. This is a shim-tier result;
-  nothing has seen AWS refuse the listing, which is item N6's job. Until
-  #137 merges, this entry is a claim about a branch.
-- **An Azure role definition**, on 2026-12-19, carried one fortnight.
+  if either goes back, with four mutations watched to fail. This is a
+  shim-tier result; nothing has seen AWS refuse the listing, which is
+  item N6's job.
+- **The teardown's three actions, in a policy of their own**, on
+  2026-12-19 (#145), the question the last revision carried.
+  [`aws-terraform-teardown.json`](../examples/policies/aws-terraform-teardown.json)
+  is attached only to whoever tears down and scoped to
+  `*-vault-snapshots-*`, so the apply identity cannot delete a snapshot.
+  `tests/least-privilege-apply` writes snapshots before a teardown and
+  runs the real script three times: refused at the listing without the
+  file, refused at the delete without `s3:DeleteObject`, and with it
+  every version and marker gone and every resource destroyed. The
+  emulator evaluates two of the three actions; `s3:DeleteObjectVersion`
+  it never checks, so that one waits for item N6. See
+  [least-privilege.md](least-privilege.md#the-teardown-which-is-a-policy-of-its-own).
+- **An Azure role definition**, on 2026-12-19 (#144), carried one
+  fortnight.
   [`azure-terraform-apply.json`](../examples/policies/azure-terraform-apply.json)
   is a custom role of 75 actions across seven namespaces, assigned at
   subscription scope with a condition that lets its
@@ -177,58 +193,37 @@ does not.
   which a narrow identity cannot, and the pre-flight's role check matched
   `Owner` as a substring, so Storage Blob Data Owner passed it. See
   [least-privilege.md](least-privilege.md#azure-a-role-written-from-the-profile-not-read-off-an-apply).
-  Until the pull request merges, this entry is a claim about a branch.
+- **Pinned actions, and the evidence's provider versions held**, on
+  2026-12-18 and 2026-12-19 (#139, #146). Every workflow action is pinned
+  to a commit, and Dependabot proposes grouped bumps. Its first provider
+  bump (#143, closed) took `hashicorp/aws` to 6 and `hashicorp/azurerm`
+  to 5, and `terraform validate` failed on the Azure profile. Every real
+  apply recorded in `cloud-apply.md` ran on aws 5.x and azurerm 3.x, so
+  Dependabot now offers minor and patch releases only, and a major
+  version is a migration with its own evidence. That bears on the plan:
+  VNet flow logs need azurerm 4.x, and no fortnight below schedules it.
+- **The Azure session's checklist**, in #151, opened beside this
+  revision and carried one fortnight because it checks the role above:
+  [in cloud-apply.md](cloud-apply.md#the-second-azure-session-as-a-narrower-role),
+  as items Z1 to Z6. Writing it found one defect and one question. The
+  defect: the renewal timer issued `<node ip>,127.0.0.1` alone, so the
+  first renewal after a migration would have dropped the Azure load
+  balancer's address, which the boot-time leaf and the migration both
+  carry. The handoff now writes it into `vault_pki_extra_ip_sans` and
+  `tests/ansible` pins the rendered unit's whole `--ip-sans` value, with
+  five mutations watched to fail; no Azure node has renewed anything. The
+  question: a uniform scale set names its instances `<scale set>_<n>`,
+  and Vault's roles refuse an underscore in a hostname by default. The
+  driver test-issues every common name before it changes anything, so Z5
+  finds out with the cluster untouched. Until #151 merges, this entry is
+  a claim about a branch.
 
-### To 2026-12-26
+### To 2027-01-09: the collector host
 
-- **Where the teardown's three actions live.** Decided on 2026-12-19,
-  in a policy of their own:
-  [`aws-terraform-teardown.json`](../examples/policies/aws-terraform-teardown.json),
-  attached only to whoever tears down, scoped to `*-vault-snapshots-*`,
-  so the apply identity cannot delete a snapshot. `tests/least-privilege-apply`
-  now writes snapshots before a teardown and runs the real script three
-  times: refused at the listing without the file, refused at the delete
-  without `s3:DeleteObject`, and with it every version and marker gone
-  and every resource destroyed. The first thing to find out was whether
-  the emulator could evaluate S3 actions at all, and the answer is two
-  of three: `s3:DeleteObjectVersion` it never checks, so that one waits
-  for item N6. See
-  [least-privilege.md](least-privilege.md#the-teardown-which-is-a-policy-of-its-own).
-- **An Azure role definition.** Landed; see the entry above. What is
-  left of it is the Azure session's to settle.
-- **The Azure session's checklist**: the PKI migration with
-  `--node-exec`, the role above, and the storage account's
-  encryption-key fight, which is still being settled by hand. Carried
-  because it checks the role, which does not exist yet. The Key Vault
-  soft-deleted on 2026-09-28 purges on 2026-12-27; the name's suffix is
-  random so a new apply does not collide with it, but it counts against
-  the subscription until then.
-- **Pruning the AWS policy**, if the fortnight has room. Not started.
-  The file is sufficient and not minimal, and finding out which of its
-  141 actions the apply survives without is six hours of emulated
-  applies that run unattended. The result is a table in
-  `least-privilege.md`, not removals: a refusal the provider tolerates
-  from the emulator is not one it is known to tolerate from AWS, whose
-  error is shaped differently.
-
-### To 2026-12-26: the fifth AWS session
-
-An operator's fortnight, and waiting on Seth. No session has been
-recorded in `cloud-apply.md` since 2026-09-29. The checklist is
-[written](cloud-apply.md#the-fifth-aws-session-as-a-narrower-identity):
-attach the two policies, run the pre-flight as the role, apply, bump the
-version, tear down. Expect the S3 statement to be short: it was
-mapped by hand from request shapes rather than derived, and it is the
-one part of the file nothing has evaluated. Each refusal names the
-action; the file gains it, with the request that needed it recorded
-beside it. Item N6 now expects the teardown to stop before destroying
-anything until the role is given the teardown policy, and then to
-evaluate the one action the emulator cannot.
-
-If the session does not happen, the next revision says so and moves the
-date, rather than letting it slide.
-
-### To 2027-01-09: the collector host, and the Azure session
+The one no-account item left in the plan, and the next revision's to
+land. Not started: this revision landed the Azure checklist, which was
+carried from the fortnight before and was what the Azure session was
+waiting on.
 
 - **A collector that is not a Vault node.** `ship-anchors.sh` moves the
   evidence out of reach; it does not move the collection, and an entry
@@ -239,8 +234,46 @@ date, rather than letting it slide.
   service, reachable from the nodes on the socket port and from nothing
   else. The emulated apply proves it applies; the session after proves
   the chain survives losing a Vault node while the collector is
-  elsewhere.
-- **The Azure session**, against the checklist above.
+  elsewhere. Developing it needs Terraform and the moto emulator, so if
+  the revision runs somewhere without them it writes the module and the
+  static assertions and leaves the emulated apply to CI.
+- **Pruning the AWS policy**, re-dated a second time. Still not started,
+  and now behind the collector: it makes the file smaller, not v1.0
+  closer. The file is sufficient and not minimal, and finding out which
+  of its 141 actions the apply survives without is six hours of emulated
+  applies that run unattended. The result is a table in
+  `least-privilege.md`, not removals: a refusal the provider tolerates
+  from the emulator is not one it is known to tolerate from AWS, whose
+  error is shaped differently.
+
+### To 2027-01-09: the fifth AWS session and the second Azure session
+
+Two operators' sessions, both waiting on Seth, and both checklists are
+written. **The fifth AWS session did not happen in the fortnight to
+2026-12-26**, the date the last revision gave it, and no session of
+either profile has been recorded in `cloud-apply.md` since 2026-09-29.
+It is moved here, not dropped.
+
+- **AWS**, against
+  [N1 to N6](cloud-apply.md#the-fifth-aws-session-as-a-narrower-identity):
+  create the three policies and the role, attach the apply and state
+  policies, run the pre-flight as the role, apply, bump the version, tear
+  down. Expect the S3 statement to be short: it was mapped by hand from
+  request shapes rather than derived, and it is the one part of the file
+  nothing has evaluated. Each refusal names the action; the file gains
+  it, with the request that needed it recorded beside it. N6 expects the
+  teardown to stop before destroying anything until the teardown policy
+  is attached, and then to evaluate the one action the emulator cannot.
+- **Azure**, against
+  [Z1 to Z6](cloud-apply.md#the-second-azure-session-as-a-narrower-role),
+  once #151 merges: a service principal holding the role, an apply and a
+  teardown as it, the encryption key across two plans, and the PKI
+  migration. Expect the role to be short in storage, for the reasons Z3
+  lists. The Key Vault soft-deleted on 2026-09-28 purges on 2026-12-27,
+  so a session after that does not meet it.
+
+If neither happens, the next revision says so and moves the date again,
+rather than letting it slide.
 
 ### After that
 
