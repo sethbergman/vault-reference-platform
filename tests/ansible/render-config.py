@@ -2,11 +2,16 @@
 """Render ansible/roles/vault/templates/vault.hcl.j2 outside Ansible.
 
 Usage:
-    render-config.py <group_vars.yml> [key=value ...]
+    render-config.py [--template <role>/<file>] <group_vars.yml> [key=value ...]
 
 Reads a group_vars file — normally one scripts/terraform-to-ansible.sh
 just generated — layers the role defaults underneath it, applies any
 key=value overrides, and prints the rendered vault.hcl to stdout.
+
+--template renders another role's template instead, e.g.
+vault_pki/vault-cert-renew.service.j2. The vault role's defaults are
+still layered first, as site.yml runs that role before any other, then
+the named role's, then the group_vars.
 
 The point is to test the template against the values the handoff script
 actually produces, rather than against values a test made up. A test that
@@ -29,14 +34,25 @@ ROLE = REPO_ROOT / "ansible" / "roles" / "vault"
 
 
 def main() -> int:
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    role, template = ROLE, "vault.hcl.j2"
+    if args[:1] == ["--template"]:
+        if len(args) < 2 or "/" not in args[1]:
+            print(__doc__, file=sys.stderr)
+            return 1
+        name, _, template = args[1].partition("/")
+        role = REPO_ROOT / "ansible" / "roles" / name
+        args = args[2:]
+    if not args:
         print(__doc__, file=sys.stderr)
         return 1
 
     variables = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text()) or {}
-    variables.update(yaml.safe_load(Path(sys.argv[1]).read_text()) or {})
+    if role != ROLE:
+        variables.update(yaml.safe_load((role / "defaults" / "main.yml").read_text()) or {})
+    variables.update(yaml.safe_load(Path(args[0]).read_text()) or {})
 
-    for override in sys.argv[2:]:
+    for override in args[1:]:
         key, _, value = override.partition("=")
         variables[key] = value
 
@@ -50,15 +66,18 @@ def main() -> int:
     # inventory_hostname, so they arrive here as literal Jinja2 rather
     # than as values. Ansible resolves that lazily; do the same.
     env = Environment(
-        loader=FileSystemLoader(str(ROLE / "templates")),
+        loader=FileSystemLoader(str(role / "templates")),
         undefined=StrictUndefined,
         keep_trailing_newline=True,
     )
-    for key, value in list(variables.items()):
-        if isinstance(value, str) and "{{" in value:
-            variables[key] = env.from_string(value).render(variables)
+    # Twice, because the vault_pki defaults nest: vault_pki_alt_names
+    # names vault_pki_cluster_servername, which is itself Jinja.
+    for _ in range(2):
+        for key, value in list(variables.items()):
+            if isinstance(value, str) and "{{" in value:
+                variables[key] = env.from_string(value).render(variables)
 
-    sys.stdout.write(env.get_template("vault.hcl.j2").render(variables))
+    sys.stdout.write(env.get_template(template).render(variables))
     return 0
 
 

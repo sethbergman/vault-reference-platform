@@ -47,6 +47,27 @@ serves the new one while its process start time is unchanged — a restart
 would also swap the certificate, so the start time is what separates the
 two.
 
+**A renewal must issue every name the certificate it replaces carried.**
+On Azure the load balancer is reached by address, not by name —
+`vault_addr` is `https://<frontend ip>:8200` — so a client arriving
+through it verifies an IP SAN. The leaf a node signs at boot carries it,
+and `migrate-to-vault-pki.sh` carries whatever the node is serving when
+it swaps. Until 2026-12-25 the renewal timer issued `<node ip>,127.0.0.1`
+and nothing else, so the first renewal after a migration, a day or two
+later, would have dropped the address: every node healthy, every peer
+connection fine, and only clients through the load balancer refused.
+`scripts/terraform-to-ansible.sh` now writes the address into
+`vault_pki_extra_ip_sans` from `vault_addr`, and the unit appends it.
+
+What that proves is the shape: `tests/ansible` renders the real unit with
+the vars the handoff writes from a saved Azure output and pins the whole
+`--ip-sans` value. What it does not prove is that a renewal on an Azure
+node issues it. No Azure node has run the migration, so no Azure node has
+renewed from Vault PKI at all; that is item Z5 of
+[the Azure session](cloud-apply.md#the-second-azure-session-as-a-narrower-role).
+AWS is unchanged: its load balancer is a name AWS generates, which no
+leaf carries unless `--extra-san` or `vault_pki_alt_names` adds it.
+
 ### A successful reload command does not mean a successful reload
 
 `systemctl reload vault` exits 0 as soon as the signal is delivered.

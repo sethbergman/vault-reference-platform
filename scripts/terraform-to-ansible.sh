@@ -160,6 +160,17 @@ case "$CLOUD" in
         RESOURCE_GROUP="$(get resource_group_name)"
         SNAPSHOT_ACCOUNT="$(get vault_snapshot_storage_account)"
         SNAPSHOT_CONTAINER="$(get vault_snapshot_container)"
+
+        # The load balancer's address, for the renewal timer's IP SANs.
+        # vault_addr is https://<frontend ip>:8200 on this profile, and a
+        # client through the load balancer verifies that address, so the
+        # renewed leaf has to carry it the way the boot-time one does.
+        # Refused rather than guessed if it is not an address: a name
+        # here would be issued as an IP SAN and refused by Vault.
+        LB_ADDRESS="${VAULT_ADDR_OUT#*://}"
+        LB_ADDRESS="${LB_ADDRESS%%[:/]*}"
+        [[ "$LB_ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
+            || die "vault_addr '${VAULT_ADDR_OUT}' does not name the load balancer by IPv4 address, which terraform/azure always does -- is this the Azure profile's output?"
         ;;
 esac
 
@@ -221,6 +232,12 @@ vault_cluster_name: ${CLUSTER_NAME}
 vault_snapshot_storage_account: ${SNAPSHOT_ACCOUNT}
 vault_snapshot_container: ${SNAPSHOT_CONTAINER}
 vault_api_addr: ${VAULT_ADDR_OUT}
+
+# The load balancer's address, which every leaf must carry as an IP SAN
+# for clients that arrive through it. Read by ansible/roles/vault_pki's
+# renewal timer; without it the first renewal drops the address.
+vault_pki_extra_ip_sans:
+  - ${LB_ADDRESS}
 EOF
         ;;
 esac

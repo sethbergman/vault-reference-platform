@@ -17,7 +17,7 @@ ExecStart={{ vault_pki_script }} \
 {% if vault_pki_alt_names | length > 0 %}
   --alt-names {{ vault_pki_alt_names }} \
 {% endif %}
-  --ip-sans {{ ansible_default_ipv4.address }},127.0.0.1 \
+  --ip-sans {{ ([ansible_default_ipv4.address, '127.0.0.1'] + vault_pki_extra_ip_sans) | join(',') }} \
   --mount {{ vault_pki_mount }} \
   --role {{ vault_pki_role }} \
   --tls-dir {{ vault_tls_dir }} \

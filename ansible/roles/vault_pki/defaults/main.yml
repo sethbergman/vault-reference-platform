@@ -87,3 +87,22 @@ vault_pki_cluster_servername: "{{ vault_cluster_name | default('vault-reference'
 # "localhost,{{ vault_pki_cluster_servername }}" is the better answer
 # there, and is what the fourth AWS apply used.
 vault_pki_alt_names: "{{ inventory_hostname }},localhost,{{ vault_pki_cluster_servername }}"
+
+# IP SANs the renewal timer adds to the node's own address and 127.0.0.1.
+# A list of addresses, empty by default.
+#
+# Azure's load balancer is reached by address, not by name: vault_addr is
+# https://<frontend ip>:8200, so a client arriving through it verifies an
+# IP SAN. The bootstrap leaf a node signs at boot carries that address
+# (cloud-init passes --extra-san), and migrate-to-vault-pki.sh carries
+# whatever the node is serving when it swaps. Renewal used to issue
+# exactly "<node ip>,127.0.0.1", so the first renewal after a migration
+# silently dropped the address -- a day later, with every node healthy
+# and only clients through the load balancer failing verification.
+#
+# scripts/terraform-to-ansible.sh fills this from vault_addr on Azure, so
+# it follows the load balancer rather than being typed. AWS leaves it
+# empty: its load balancer is a name AWS generates, which belongs in
+# vault_pki_alt_names if anywhere. tests/ansible renders the unit with
+# both profiles' generated vars and pins the whole --ip-sans value.
+vault_pki_extra_ip_sans: []
